@@ -2,12 +2,18 @@ const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const QRCode = require('qrcode');
-const GAMES = Object.assign({}, require('./questions'), require('./questions_extra'), require('./questions_more'), require('./questions_ru'), require('./questions_party'));
+const GAMES = Object.assign({}, require('./questions_rgsu'), require('./questions_cinema'), require('./questions'), require('./questions_extra'), require('./questions_more'), require('./questions_ru'), require('./questions_party'));
+const SPECIAL = {
+  bunker: { id: 'bunker', title: 'Бункер', emoji: '🛡️', desc: 'Выживание: карточки на телефонах, задания на главном экране', meta: 'от 3 до 15 игроков' },
+  whoami: { id: 'whoami', title: 'Кто я?', emoji: '🎭', desc: 'Угадай своего персонажа — его видят все, кроме тебя', meta: 'от 2 игроков · 150+ персонажей' }
+};
 
 for (const g of Object.values(GAMES)) for (const rd of g.rounds) for (const q of rd.questions) {
-  const right = q.o[q.c];
-  for (let i = q.o.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [q.o[i], q.o[j]] = [q.o[j], q.o[i]]; }
-  q.c = q.o.indexOf(right);
+  const idx = [0, 1, 2, 3];
+  for (let i = 3; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [idx[i], idx[j]] = [idx[j], idx[i]]; }
+  q.o = idx.map(i => q.o[i]);
+  if (q.x) q.x = idx.map(i => q.x[i]);
+  q.c = idx.indexOf(q.c);
 }
 
 const app = express();
@@ -16,20 +22,27 @@ const io = new Server(server);
 app.use(express.static('public'));
 app.get('/play', (_, res) => res.sendFile(__dirname + '/public/play.html'));
 
-app.get('/api/games', (_, res) =>
-  res.json(Object.entries(GAMES).map(([id, g]) => ({
-    id, title: g.title, emoji: g.emoji, desc: g.desc,
-    rounds: g.rounds.length,
+app.get('/api/games', (_, res) => {
+  const quiz = Object.entries(GAMES).map(([id, g]) => ({
+    id, title: g.title, emoji: g.emoji, desc: g.desc, rounds: g.rounds.length,
     questions: g.rounds.reduce((s, r) => s + r.questions.length, 0)
-  }))));
+  }));
+  const front = ['rgsu', 'cinema2'];
+  const top = front.map(id => quiz.find(g => g.id === id)).filter(Boolean);
+  res.json([...top, SPECIAL.bunker, SPECIAL.whoami, ...quiz.filter(g => !front.includes(g.id))]);
+});
 
 app.get('/api/qr', async (req, res) => {
   res.json({ img: await QRCode.toDataURL(String(req.query.u || ''), { margin: 1, width: 360 }) });
 });
 
-/* ---------- Музыка (iTunes preview) ---------- */
 const cache = new Map();
 const tokens = s => String(s).toLowerCase().replace(/[^\p{L}\p{N} ]/gu, ' ').split(/\s+/).filter(Boolean);
+async function getJson(url, headers) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 6500);
+  try { return await (await fetch(url, { signal: ctl.signal, headers })).json(); } finally { clearTimeout(t); }
+}
 async function resolvePreview(q, must) {
   const musts = must ? [].concat(must).map(x => x.toLowerCase()) : null;
   const key = q + '|' + (musts ? musts.join(',') : '');
@@ -37,11 +50,7 @@ async function resolvePreview(q, must) {
   const qt = tokens(q);
   for (const country of ['RU', 'US']) {
     try {
-      const url = 'https://itunes.apple.com/search?media=music&entity=song&limit=25&country=' + country + '&term=' + encodeURIComponent(q);
-      const ctl = new AbortController();
-      const t = setTimeout(() => ctl.abort(), 6000);
-      const j = await (await fetch(url, { signal: ctl.signal })).json();
-      clearTimeout(t);
+      const j = await getJson('https://itunes.apple.com/search?media=music&entity=song&limit=25&country=' + country + '&term=' + encodeURIComponent(q));
       const list = (j.results || []).filter(r => r.previewUrl)
         .filter(r => {
           if (!musts) return true;
@@ -64,16 +73,33 @@ async function resolvePreview(q, must) {
 }
 app.get('/api/preview', async (req, res) => res.json(await resolvePreview(String(req.query.q || ''))));
 
-/* ---------- Картинки (Wikipedia) ---------- */
+async function resolveMovie(term) {
+  const key = 'mv:' + term;
+  if (cache.has(key)) return cache.get(key);
+  const qt = tokens(term);
+  for (const country of ['US', 'RU']) {
+    try {
+      const j = await getJson('https://itunes.apple.com/search?media=movie&entity=movie&limit=10&country=' + country + '&term=' + encodeURIComponent(term));
+      const list = (j.results || []).map(r => {
+        const rt = new Set(tokens(r.trackName));
+        return { r, score: qt.filter(x => rt.has(x)).length };
+      }).sort((a, b) => b.score - a.score);
+      if (list.length && list[0].score >= Math.min(2, qt.length)) {
+        const r = list[0].r;
+        const out = { preview: r.previewUrl || null, art: (r.artworkUrl100 || '').replace(/\d+x\d+bb/, '600x600bb'), name: r.trackName };
+        cache.set(key, out);
+        return out;
+      }
+    } catch (e) {}
+  }
+  return {};
+}
+
 async function resolveImage(title) {
   const key = 'img:' + title;
   if (cache.has(key)) return cache.get(key);
   try {
-    const ctl = new AbortController();
-    const t = setTimeout(() => ctl.abort(), 6000);
-    const j = await (await fetch('https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(title),
-      { signal: ctl.signal, headers: { 'User-Agent': 'PartyQuiz/1.0 (private party quiz)' } })).json();
-    clearTimeout(t);
+    const j = await getJson('https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(title), { 'User-Agent': 'PartyQuiz/1.0 (private party quiz)' });
     const o = j.originalimage, th = j.thumbnail;
     const src = (o && o.width <= 1500 ? o.source : th && th.source) || (o && o.source);
     if (src) { const out = { url: src }; cache.set(key, out); return out; }
@@ -81,7 +107,6 @@ async function resolveImage(title) {
   return {};
 }
 
-/* ---------- Игра ---------- */
 const rooms = {};
 const QTIME = 20, INTRO = 4, ROUNDEND = 10;
 const INTERLUDES = ['Pink Panther Theme Henry Mancini', 'The Pink Panther Theme Henry Mancini', 'Pink Panther Henry Mancini'];
@@ -99,6 +124,9 @@ const board = (r) => Object.values(r.players)
 function clear(r) { clearTimeout(r.timer); r.timer = null; }
 function later(r, ms, fn) { clear(r); r.timer = setTimeout(fn, ms); }
 
+const bunker = require('./bunker')(io, { clear, later });
+const whoami = require('./whoami')(io, { clear, later });
+
 function calcScore(elapsedMs, streak, qMs, mult) {
   const frac = Math.min(1, Math.max(0, elapsedMs / qMs));
   const speed = Math.round((1000 - 500 * frac) * mult);
@@ -107,7 +135,7 @@ function calcScore(elapsedMs, streak, qMs, mult) {
 }
 
 function startGame(r) {
-  r.ri = 0; r.qi = -1; r.phase = 'intro';
+  r.ri = 0; r.qi = -1; r.phase = 'intro'; r.bgi = Math.floor(Math.random() * 6);
   Object.values(r.players).forEach(p => { p.score = 0; p.streak = 0; p.gain = 0; });
   intro(r);
 }
@@ -137,7 +165,8 @@ async function nextQ(r) {
   }
   const q = rd.questions[r.qi];
   r.cur = {};
-  if (q.s || q.w) {
+  const needsLoad = q.s || q.w || q.tr || (g.bg && !q.s && !q.f);
+  if (needsLoad) {
     r.phase = 'loading'; clear(r);
     if (q.s && !q.f) {
       const must = q.mu || (q.rx ? 'remix' : '');
@@ -145,12 +174,30 @@ async function nextQ(r) {
       if (!rooms[r.code]) return;
       if (!p.url) { console.log('Нет превью, вопрос пропущен:', q.s); return nextQ(r); }
       r.cur.audio = p;
+      r.cur.info = { artist: p.artist, track: p.track, cover: p.cover };
     }
     if (q.w) {
       const im = await resolveImage(q.w);
       if (!rooms[r.code]) return;
       if (!im.url) { console.log('Нет картинки, вопрос пропущен:', q.w); return nextQ(r); }
       r.cur.image = im.url;
+    }
+    if (q.tr) {
+      const mv = await resolveMovie(q.tr);
+      if (!rooms[r.code]) return;
+      const need = (q.m === 'video' || q.m === 'voice') ? mv.preview : mv.art;
+      if (!mv.name || !need) { console.log('Нет данных фильма, вопрос пропущен:', q.tr, q.m); return nextQ(r); }
+      if (q.m === 'video' || q.m === 'voice') r.cur.video = mv.preview; else r.cur.image = mv.art;
+      r.cur.info = { artist: '', track: mv.name, cover: mv.art };
+    }
+    const wantsBg = g.bg && !q.s && !q.f && q.m !== 'video' && q.m !== 'voice';
+    if (wantsBg) {
+      for (let k = 0; k < 3; k++) {
+        const bgq = g.bg[(r.bgi++) % g.bg.length];
+        const m = await resolvePreview(bgq);
+        if (!rooms[r.code]) return;
+        if (m.url) { r.cur.bg = m.url; break; }
+      }
     }
   }
   r.phase = 'question'; r.qStart = Date.now(); r.qMs = (q.tm || QTIME) * 1000;
@@ -159,7 +206,8 @@ async function nextQ(r) {
     round: r.ri + 1, num: r.qi + 1, total: rd.questions.length,
     text: q.t, options: q.o, time: r.qMs / 1000, now: Date.now(), endsAt: r.qStart + r.qMs,
     audio: r.cur.audio ? r.cur.audio.url : (q.f ? '/music/' + q.f : null), rate: q.rate || 1,
-    loop: r.qMs > 25000, hard: !!q.tm, mult: q.mult || 1,
+    bg: r.cur.bg || null, video: r.cur.video || null,
+    loop: r.qMs > 25000, hard: !!q.mult, mult: q.mult || 1,
     image: r.cur.image || null, mode: q.m || 'plain', kind: q.s || q.f ? 'music' : 'text'
   });
   later(r, r.qMs, () => reveal(r));
@@ -174,19 +222,21 @@ function reveal(r) {
     if (p.answer !== q.c) p.streak = 0;
   });
   const b = board(r);
-  const a = r.cur && r.cur.audio;
+  const info = r.cur && r.cur.info;
   io.to(r.code).emit('reveal', {
-    correct: q.c, counts, board: b, fact: q.i || '',
-    ch: q.ch === undefined ? 12 : q.ch, info: a ? { artist: a.artist, track: a.track, cover: a.cover } : null
+    correct: q.c, counts, board: b, fact: q.i || '', x: q.x || null,
+    ch: q.ch === undefined ? 12 : q.ch, info: info || null
   });
   Object.values(r.players).forEach(p => {
     if (!p.sid) return;
     io.to(p.sid).emit('result', {
       correct: p.answer === q.c, answered: p.answer != null, gain: p.gain, speed: p.speed, bonus: p.bonus,
-      streak: p.streak, score: p.score, rank: b.findIndex(x => x.name === p.name) + 1
+      streak: p.streak, score: p.score, rank: b.findIndex(x => x.name === p.name) + 1,
+      ex: q.x && p.answer != null ? q.x[p.answer] : null, exc: q.x ? q.x[q.c] : (q.i || null)
     });
   });
-  later(r, (a ? 12 : 7) * 1000, () => nextQ(r));
+  const secs = q.rv || (q.x ? 16 : (info ? 12 : 7));
+  later(r, secs * 1000, () => nextQ(r));
 }
 function finish(r) {
   r.phase = 'final';
@@ -194,29 +244,35 @@ function finish(r) {
 }
 
 io.on('connection', (s) => {
+  bunker.attach(s, rooms);
+  whoami.attach(s, rooms);
+
   s.on('host:create', ({ game }, cb) => {
-    if (!GAMES[game]) return;
+    const kind = SPECIAL[game] ? game : (GAMES[game] ? 'quiz' : null);
+    if (!kind) return;
     const code = genCode();
-    rooms[code] = { code, game, host: s.id, players: {}, phase: 'lobby', ri: 0, qi: -1, qMs: QTIME * 1000 };
+    rooms[code] = { code, game, kind, host: s.id, players: {}, phase: 'lobby', ri: 0, qi: -1, qMs: QTIME * 1000 };
     s.join(code); s.data.code = code; s.data.host = true;
     cb && cb({ code });
   });
   s.on('host:start', () => {
     const r = rooms[s.data.code];
-    if (r && s.data.host && r.phase === 'lobby' && Object.keys(r.players).length) startGame(r);
+    if (!r || !s.data.host || r.phase !== 'lobby' || !Object.keys(r.players).length) return;
+    if (r.kind === 'bunker') return void bunker.start(r);
+    if (r.kind === 'whoami') return void whoami.start(r);
+    startGame(r);
   });
   s.on('host:skip', () => {
     const r = rooms[s.data.code];
-    if (!r || !s.data.host) return;
+    if (!r || !s.data.host || r.kind !== 'quiz') return;
     if (r.phase === 'question') reveal(r);
     else if (r.phase === 'reveal' || r.phase === 'hold') nextQ(r);
     else if (r.phase === 'intro') nextQ(r);
     else if (r.phase === 'roundEnd') intro(r);
   });
-  /* Ведущий: пропустить вопрос целиком (очки за него отменяются) */
   s.on('host:skipq', () => {
     const r = rooms[s.data.code];
-    if (!r || !s.data.host) return;
+    if (!r || !s.data.host || r.kind !== 'quiz') return;
     if (r.phase === 'question' || r.phase === 'reveal' || r.phase === 'hold') {
       if (r.phase === 'question') Object.values(r.players).forEach(p => { p.score -= p.gain || 0; p.gain = 0; });
       clear(r);
@@ -224,10 +280,9 @@ io.on('connection', (s) => {
       nextQ(r);
     }
   });
-  /* Ведущий: остановить авто-переход и дослушать песню с начала */
   s.on('host:hold', () => {
     const r = rooms[s.data.code];
-    if (!r || !s.data.host) return;
+    if (!r || !s.data.host || r.kind !== 'quiz') return;
     if (r.phase === 'question') reveal(r);
     if (r.phase === 'reveal') { clear(r); r.phase = 'hold'; io.to(r.host).emit('hold'); }
   });
@@ -241,24 +296,25 @@ io.on('connection', (s) => {
     let p = r.players[key];
     if (!p) {
       if (r.phase !== 'lobby') return cb({ error: 'Игра уже идёт' });
-      if (Object.keys(r.players).length >= 30) return cb({ error: 'Комната заполнена' });
+      if (Object.keys(r.players).length >= (r.kind === 'bunker' ? 15 : 30)) return cb({ error: 'Комната заполнена' });
       p = r.players[key] = { name, score: 0, answer: null, gain: 0, streak: 0,
         color: COLORS[Object.keys(r.players).length % COLORS.length],
         avatar: AVATARS.includes(avatar) ? avatar : AVATARS[0] };
     } else if (r.phase === 'lobby' && AVATARS.includes(avatar)) p.avatar = avatar;
     p.sid = s.id; p.online = true;
     s.join(code); s.data.code = code; s.data.pname = key;
-    cb({ ok: true, name: p.name, color: p.color, avatar: p.avatar });
+    cb({ ok: true, name: p.name, color: p.color, avatar: p.avatar, kind: r.kind });
     io.to(r.host).emit('lobby', { board: board(r) });
-    if (r.phase === 'question') {
-      const q = GAMES[r.game].rounds[r.ri].questions[r.qi];
-      s.emit('question', { round: r.ri + 1, num: r.qi + 1, options: q.o, time: r.qMs / 1000, now: Date.now(),
+    if (r.kind === 'bunker' && r.b && r.phase !== 'lobby') bunker.sync(r, p, s);
+    else if (r.kind === 'whoami' && r.w && r.phase !== 'lobby') whoami.sync(r, p, s);
+    else if (r.phase === 'question') {
+      s.emit('question', { round: r.ri + 1, num: r.qi + 1, options: GAMES[r.game].rounds[r.ri].questions[r.qi].o, time: r.qMs / 1000, now: Date.now(),
         endsAt: r.qStart + r.qMs, rejoin: true, answered: p.answer != null });
     }
   });
   s.on('player:answer', (idx) => {
     const r = rooms[s.data.code];
-    if (!r || r.phase !== 'question') return;
+    if (!r || r.kind !== 'quiz' || r.phase !== 'question') return;
     const p = r.players[s.data.pname];
     if (!p || p.answer != null || ![0,1,2,3].includes(idx)) return;
     const elapsed = Date.now() - r.qStart;
