@@ -3,15 +3,37 @@ const app = document.getElementById('app');
 const audio = document.getElementById('audio');
 const SHAPES = ['▲','◆','●','■'];
 let raf = null, fadeInt = null, moneyOn = false, bgActive = false, mode = 'menu', bState = null, wState = null, tInt = null;
-let qEnds = 0, qTotal = 1, qOff = 0, qPaused = false;
+let qEnds = 0, qTotal = 1, qOff = 0, qPaused = false, qPausedAt = 0, sentNear = false, partyFull = false;
 const render = h => { app.innerHTML = '<div class="screen">' + h + '</div>'; };
 const av = p => `<span class="av" style="background:${p.color}">${p.avatar}</span>`;
+(function injectCss() {
+  const st = document.createElement('style');
+  st.textContent = `
+  .qwrap.rv{padding-top:8px;gap:6px}
+  .qwrap.rv .qtext{font-size:clamp(18px,2.2vw,30px)!important;padding:2px 0!important;margin:0!important}
+  .qwrap.rv .imgbox{height:15vh!important}
+  .qwrap.rv .opts{gap:6px!important}
+  .qwrap.rv .opt{padding:8px 14px!important;font-size:clamp(14px,1.7vw,22px)!important;min-height:0!important}
+  .qwrap.rv .mini{display:none!important}
+  .qwrap.rv .trackcard img{width:46px;height:46px}
+  .qwrap.rv .trackcard{font-size:18px;margin:0}
+  .qwrap.rv .xbox{font-size:clamp(16px,2vw,26px);padding:12px 18px;margin:4px auto}
+  .qwrap.rv .timebar,.qwrap.rv .top{transform:scale(.9)}
+  .credits{position:fixed;inset:0;overflow:hidden;z-index:20;display:flex;justify-content:center}
+  .creditsroll{position:absolute;top:0;width:min(900px,92vw);text-align:center;animation:rollup linear forwards;font-family:Georgia,serif}
+  .creditsroll .ca{color:#e8c872;font-size:clamp(16px,2vw,26px);letter-spacing:.15em;text-transform:uppercase;margin-top:34px}
+  .creditsroll .cb{font-size:clamp(26px,4vw,52px);font-weight:700}
+  @keyframes rollup{from{transform:translateY(100vh)}to{transform:translateY(-100%)}}
+  .storyhint{opacity:.7;font-size:clamp(14px,1.6vw,20px);margin-top:10px}
+  `;
+  document.head.appendChild(st);
+})();
 
 function setRate(r) {
   audio.defaultPlaybackRate = r; audio.playbackRate = r;
   audio.preservesPitch = false; audio.webkitPreservesPitch = false; audio.mozPreservesPitch = false;
 }
-function stopAudio() { audio.pause(); audio.loop = false; clearInterval(fadeInt); audio.volume = 1; setRate(1); bgActive = false; }
+function stopAudio() { audio.pause(); audio.loop = false; clearInterval(fadeInt); audio.volume = 1; setRate(1); bgActive = false; sentNear = false; }
 function stopTimer() { cancelAnimationFrame(raf); raf = null; clearInterval(tInt); }
 function stopVideo() { const v = document.getElementById('qvid'); if (v) { v.pause(); } }
 function playUrl(url, from = 0, rate = 1, loop = false, vol = 1) {
@@ -21,6 +43,10 @@ function playUrl(url, from = 0, rate = 1, loop = false, vol = 1) {
   const go = () => { try { audio.currentTime = from; } catch (e) {} setRate(rate); audio.volume = vol; audio.play().catch(() => {}); };
   if (audio.readyState >= 1) go(); else audio.addEventListener('loadedmetadata', go, { once: true });
 }
+audio.addEventListener('ended', () => { if (mode === 'ny' && !audio.loop) socket.emit('ny:audioended'); });
+audio.addEventListener('timeupdate', () => {
+  if (mode === 'ny' && partyFull && !sentNear && audio.duration && audio.duration - audio.currentTime <= 30) { sentNear = true; socket.emit('ny:near'); }
+});
 
 function hostBar(state) {
   return `<div class="hostbar">
@@ -35,6 +61,20 @@ function bindHostBar() {
   if (h) h.onclick = () => socket.emit('host:hold');
   if (n) n.onclick = () => socket.emit('host:skip');
 }
+
+/* фоновая музыка секретной игры: «разблокируем» звук по клику */
+const bgA = new Audio(); bgA.volume = 0.16;
+const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+let bgList = [], bgIdx = 0, bgWanted = false;
+function unlockAudio() { try { bgA.src = SILENT; bgA.play().catch(() => {}); audio.play().catch(() => {}); } catch (e) {} }
+function nyBgNext() { if (!bgList.length) return; bgA.src = bgList[bgIdx++ % bgList.length]; bgA.play().catch(() => {}); }
+bgA.addEventListener('ended', () => { if (bgA.src.startsWith('data:')) return; nyBgNext(); });
+function nyBgPlay(vol) {
+  bgWanted = true; if (vol !== undefined) bgA.volume = vol;
+  if (!bgList.length) return;
+  if (bgA.paused || bgA.src.startsWith('data:')) { if (bgA.src.startsWith('data:') || !bgA.src) nyBgNext(); else bgA.play().catch(() => {}); }
+}
+function nyBgPause() { bgWanted = false; bgA.pause(); }
 
 async function menu() {
   mode = 'menu'; document.body.classList.remove('ny');
@@ -55,7 +95,7 @@ async function menu() {
 }
 
 function create(game, secretCode) {
-  audio.play().catch(() => {});
+  unlockAudio();
   socket.emit('host:create', { game, code: secretCode }, async (res) => {
     if (!res || res.error) { alert((res && res.error) || 'Ошибка'); return; }
     const code = res.code;
@@ -95,7 +135,6 @@ socket.on('intro', d => {
     <h1>${esc(d.title)}</h1><p class="sub">${esc(d.desc)}</p><span class="pill">${d.count} вопросов</span></div>`);
 });
 
-/* ---------- Вопрос (общий для квиза и секретной игры) ---------- */
 function showQuestion(q, o) {
   stopTimer(); stopAudio(); stopVideo();
   const hasImg = !!q.image, hasVid = !!q.video, music = q.kind === 'music' || q.qkind === 'music';
@@ -128,17 +167,12 @@ function showQuestion(q, o) {
   };
   tick();
   const v = document.getElementById('qvid'); if (v) { v.currentTime = 0; v.play().catch(() => {}); }
-  if (q.audio) { if (o.ny) nyBgPause(); playUrl(q.audio, 0, q.rate || 1, !!q.loop); }
+  if (q.audio) { if (o.ny) nyBgPause(); partyFull = false; playUrl(q.audio, 0, q.rate || 1, !!q.loop); }
   else if (q.bg && !o.ny) { bgActive = true; playUrl(q.bg, 0, 1, true, 0.22); }
 }
-let qPausedAt = 0;
 socket.on('question', q => { mode = 'quiz'; showQuestion(q, { bar: true }); });
-socket.on('answered', ({ count, total }) => {
-  const e = document.getElementById('ans'); if (e) e.textContent = `Ответили: ${count}/${total}`;
-});
-socket.on('ny:answered', ({ count, total }) => {
-  const e = document.getElementById('ans'); if (e) e.textContent = `Ответили: ${count}/${total}`;
-});
+socket.on('answered', ({ count, total }) => { const e = document.getElementById('ans'); if (e) e.textContent = `Ответили: ${count}/${total}`; });
+socket.on('ny:answered', ({ count, total }) => { const e = document.getElementById('ans'); if (e) e.textContent = `Ответили: ${count}/${total}`; });
 
 function boardHtml(board, showGain) {
   const max = Math.max(1, ...board.map(p => p.score));
@@ -161,20 +195,24 @@ function showReveal(d, o) {
     el.insertAdjacentHTML('beforeend', `<em>${d.counts[i]}</em>`);
     if (d.x && i !== d.correct && d.x[i] && !d.x[i].startsWith('❌ Не так')) el.insertAdjacentHTML('beforeend', `<small class="optx">${esc(d.x[i])}</small>`);
   }
-  if (!bgActive && d.info && d.info.cover && audio.getAttribute('src') && !vid) {
-    clearInterval(fadeInt); audio.volume = 1; setRate(1); audio.loop = false;
-    if (d.ch > 0) { try { audio.currentTime = d.ch; } catch (e) {} }
-    audio.play().catch(() => {});
-  } else if (!bgActive && !vid) audio.pause();
+  if (!o.ny) {
+    if (!bgActive && d.info && d.info.cover && audio.getAttribute('src') && !vid) {
+      clearInterval(fadeInt); audio.volume = 1; setRate(1); audio.loop = false;
+      if (d.ch > 0) { try { audio.currentTime = d.ch; } catch (e) {} }
+      audio.play().catch(() => {});
+    } else if (!bgActive && !vid) audio.pause();
+  }
   const a = document.getElementById('after');
   const expl = d.x ? d.x[d.correct] : d.fact;
   const letters = d.pattern ? `<div class="lettersrow">${d.pattern.map((c, i) => `<span class="lt ${c === '_' ? '' : 'on'} ${d.letter && d.letter.pos === i ? 'new' : ''}">${c === '_' ? '' : esc(c)}</span>`).join('')}</div>${d.letter ? '<div class="fact">✨ Открыта новая буква!</div>' : (d.pq ? '<div class="fact">Верных ответов не было — буква осталась скрытой</div>' : '')}` : '';
-  if (a) a.innerHTML = `${d.info ? `<div class="trackcard"><img src="${esc(d.info.cover)}"><div>${esc(d.info.track)}<small>${esc(d.info.artist)}</small></div></div>` : ''}
-    ${expl ? `<div class="xbox">📖 ${esc(expl.replace(/^✅ Верно\. /, ''))}</div>` : ''}${letters}<div class="mini glass">${boardHtml(d.board, !o.ny)}</div>`;
+  if (a) a.innerHTML = `${d.info && d.info.track ? `<div class="trackcard">${d.info.cover ? `<img src="${esc(d.info.cover)}">` : '🎵'}<div>${esc(d.info.track)}<small>${esc(d.info.artist)}</small></div></div>` : ''}
+    ${expl ? `<div class="xbox">📖 ${esc(expl.replace(/^(✅ Верно|❌ Не так)\. /, ''))}</div>` : ''}${letters}<div class="mini glass">${boardHtml(d.board, !o.ny)}</div>`;
+  const wrap = document.querySelector('.qwrap'); if (wrap) wrap.classList.add('rv');
+  setTimeout(() => { const x = document.getElementById('after'); if (x) x.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 80);
   if (!o.ny) { const hb = document.querySelector('.hostbar'); if (hb) { hb.outerHTML = hostBar('reveal'); bindHostBar(); } }
 }
 socket.on('reveal', d => showReveal(d, {}));
-socket.on('ny:reveal', d => showReveal({ correct: d.correct, counts: d.counts, board: d.board, fact: d.expl, info: d.info, ch: d.ch, pattern: d.pq ? d.pattern : null, letter: d.letter, pq: d.pq }, { ny: true }));
+socket.on('ny:reveal', d => showReveal({ correct: d.correct, counts: d.counts, board: d.board, fact: d.expl, info: d.info, ch: 0, pattern: d.pq ? d.pattern : null, letter: d.letter, pq: d.pq }, { ny: true }));
 
 socket.on('hold', () => {
   clearInterval(fadeInt); audio.loop = false;
@@ -217,7 +255,6 @@ function finalScreen(board, title) {
 }
 socket.on('final', ({ board }) => finalScreen(board));
 
-/* ---------- Бункер ---------- */
 const PH = { brief: 'Брифинг', reveal: 'Открываем карты', discuss: 'Обсуждение', vote: 'Голосование', result: 'Итог раунда', final: 'Финал' };
 function timerLoop(st) {
   clearInterval(tInt);
@@ -284,33 +321,9 @@ function whoRender() {
 socket.on('w:state', st => { wState = st; whoRender(); });
 socket.on('w:final', st => { wState = st; whoRender(); });
 
-/* ---------- Секретная игра: новогодняя сказка ---------- */
-const bgA = new Audio(); bgA.volume = 0.16;
-let bgList = [], bgIdx = 0, bgWanted = false, narrAudio = new Audio(), speaking = false;
-function nyBgNext() { if (!bgList.length) return; bgA.src = bgList[bgIdx++ % bgList.length]; bgA.play().catch(() => {}); }
-bgA.addEventListener('ended', nyBgNext);
-function nyBgPlay() { bgWanted = true; if (!bgList.length) return; if (bgA.paused) { if (!bgA.src) nyBgNext(); else bgA.play().catch(() => {}); } }
-function nyBgPause() { bgWanted = false; bgA.pause(); }
-function nyDuck(on) { bgA.volume = on ? 0.05 : 0.16; }
+/* ---------- Секретная игра ---------- */
 socket.on('ny:bg', ({ tracks }) => { bgList = tracks.slice().sort(() => Math.random() - .5); if (bgWanted) nyBgPlay(); });
 socket.on('ny:begin', () => { document.body.classList.add('ny'); });
-
-function pickVoice() {
-  const vs = speechSynthesis.getVoices().filter(v => /^ru/i.test(v.lang));
-  return vs.find(v => /pavel|yuri|dmitry|dmitri|maxim|aleksandr|alexander|nikolay|male|мужск/i.test(v.name)) || vs.find(v => !/irina|svetlana|milena|female|женск|google/i.test(v.name)) || vs[0] || null;
-}
-function narrate(p) {
-  speechSynthesis.cancel(); narrAudio.pause();
-  const done = () => { if (speaking) { speaking = false; nyDuck(false); socket.emit('ny:spoken', p.id); } };
-  speaking = true; nyDuck(true);
-  if (p.audio) { narrAudio.src = p.audio; narrAudio.onended = done; narrAudio.onerror = done; narrAudio.play().catch(done); return; }
-  if (!('speechSynthesis' in window)) return setTimeout(done, 8000);
-  const u = new SpeechSynthesisUtterance(p.text);
-  const v = pickVoice(); if (v) u.voice = v;
-  u.lang = 'ru-RU'; u.rate = 0.88; u.pitch = 0.75; u.volume = 1;
-  u.onend = done; u.onerror = done;
-  speechSynthesis.speak(u);
-}
 function nyTimer(endsAt, now, cdId) {
   clearInterval(tInt);
   const off = now - Date.now();
@@ -321,19 +334,19 @@ const KIND_BG = { story: true, round: true, code: true, riddle: true, riddleok: 
 socket.on('ny:screen', p => {
   mode = 'ny'; document.body.classList.add('ny');
   stopTimer(); clearInterval(fadeInt);
-  if (p.kind !== 'story') { speechSynthesis.cancel && speechSynthesis.cancel(); narrAudio.pause(); speaking = false; nyDuck(false); }
-  if (p.kind !== 'party' && p.kind !== 'q') { stopAudio(); }
+  if (p.kind !== 'party' && p.kind !== 'q' && p.kind !== 'credits') stopAudio();
   if (p.kind === 'q') {
     showQuestion(p, { ny: true, pill: (p.lvlTitle || '') });
-    if (p.bg) { stopAudio(); nyBgPlay(); } else nyBgPause();
+    if (p.bg) { stopAudio(); nyBgPlay(0.16); } else nyBgPause();
     return;
   }
   stopVideo();
-  if (p.kind === 'party') { nyBgPause(); } else if (KIND_BG[p.kind]) nyBgPlay();
+  if (p.kind === 'party' || p.kind === 'credits') nyBgPause();
+  else if (p.kind === 'break') nyBgPlay(0.6);
+  else if (KIND_BG[p.kind]) nyBgPlay(0.16);
   const top = `<div class="nyhead">❄ ${esc(p.lvlTitle || p.title || '')} ❄</div>`;
   if (p.kind === 'story') {
-    render(`<div class="nystage">${top}<div class="storybox"><h1>${esc(p.title)}</h1><p class="storytext">${esc(p.text)}</p><div class="eq"><i></i><i></i><i></i><i></i><i></i></div></div></div>`);
-    narrate(p);
+    render(`<div class="nystage">${top}<div class="storybox"><h1>${esc(p.title)}</h1><p class="storytext">${esc(p.text)}</p><p class="storyhint">🎤 Ведущий читает вслух и нажимает «Дальше» на своём телефоне</p></div></div>`);
   } else if (p.kind === 'round') {
     render(`<div class="nystage center"><div class="bigemoji">${p.emoji || '🎄'}</div><div class="roundnum">${esc(p.lvlTitle)}</div><h1>${esc(p.title)}</h1><p class="sub">${esc(p.desc)}</p></div>`);
   } else if (p.kind === 'code') {
@@ -344,25 +357,31 @@ socket.on('ny:screen', p => {
   } else if (p.kind === 'party') {
     render(`<div class="nystage center"><div class="bigemoji">🎄🎶🎅</div><h1>С Новым годом, друзья!</h1><p class="sub" id="partymsg">Танцуем! Когда музыка начнёт затихать, откроются двери уровней</p>
       <div class="eq big"><i></i><i></i><i></i><i></i><i></i></div></div>`);
-    if (p.audio) playUrl(p.audio, 0, 1, true, 1);
+    partyFull = !!p.full; sentNear = false;
+    if (p.audio) playUrl(p.audio, 0, 1, !p.full, 1);
   } else if (p.kind === 'riddle') {
     render(`<div class="nystage center">${top}<h1>🔐 Загадка двери</h1><div class="riddlebox">${esc(p.text)}</div>
       ${(p.hints || []).map(h => `<div class="fact">💡 ${esc(h)}</div>`).join('')}<p class="sub">Ответ вводите на телефоне — кто первый, получает 500 очков</p></div>`);
   } else if (p.kind === 'riddleok') {
     render(`<div class="nystage center"><div class="bigemoji">🔓</div><h1>Дверь открыта!</h1><p class="sub">Ответ: <b>${esc(p.answer)}</b>${p.by ? ' · разгадал(а) ' + esc(p.by) : ''}</p></div>`); confetti();
   } else if (p.kind === 'break') {
-    render(`<div class="nystage center"><div class="bigemoji">☕🍪</div><h1>${esc(p.title)}</h1><p class="sub">Небольшая пауза. Продолжим через:</p><span class="cd" id="nycd">5:00</span></div>`);
+    render(`<div class="nystage center"><div class="bigemoji">☕🍪</div><h1>${esc(p.title)}</h1><p class="sub">Пауза. Продолжим через:</p><span class="cd" id="nycd">15:00</span><div class="eq"><i></i><i></i><i></i><i></i><i></i></div></div>`);
     nyTimer(p.endsAt, p.now, 'nycd');
   } else if (p.kind === 'gate') {
     render(`<div class="nystage center"><div class="bigemoji">🚪</div><h1>Что дальше?</h1><p class="sub">Ведущий решает, открывать ли ещё одну дверь: ${esc(p.next)}</p><div class="mini big glass">${boardHtml(p.board, false)}</div></div>`);
+  } else if (p.kind === 'credits') {
+    stopAudio(); partyFull = false;
+    render(`<div class="credits"><div class="creditsroll" style="animation-duration:${p.ms}ms">
+      ${p.lines.map(l => l.b ? `<div class="ca">${esc(l.a)}</div><div class="cb">${esc(l.b)}</div>` : `<div class="cb" style="margin-top:50px">${esc(l.a)}</div>`).join('')}</div></div>`);
+    if (p.audio) playUrl(p.audio, 0, 1, false, 1);
   } else if (p.kind === 'final') {
-    finalScreen(p.board, '🎄 С Новым годом! 🎄'); nyBgPlay();
+    finalScreen(p.board, '🎄 С Новым годом! 🎄'); nyBgPlay(0.3);
   }
 });
 socket.on('ny:time', t => {
   if (t.endsAt && document.getElementById('tb')) { qEnds = t.endsAt; qOff = t.now - Date.now(); }
-  if (t.paused && !qPaused) { qPaused = true; qPausedAt = Date.now() + 0; qPausedAt = Date.now(); audio.pause(); bgA.pause(); document.body.insertAdjacentHTML('beforeend', '<div id="pauseov" class="pauseov">⏸ Пауза</div>'); }
-  if (!t.paused && qPaused) { qPaused = false; const o = document.getElementById('pauseov'); if (o) o.remove(); if (audio.getAttribute('src') && mode === 'ny') audio.play().catch(() => {}); if (bgWanted) nyBgPlay(); const tb = document.getElementById('tb'); if (tb) { cancelAnimationFrame(raf); showTick(); } }
+  if (t.paused && !qPaused) { qPaused = true; qPausedAt = Date.now(); audio.pause(); bgA.volume = 0.08; document.body.insertAdjacentHTML('beforeend', '<div id="pauseov" class="pauseov">⏸ Пауза</div>'); }
+  if (!t.paused && qPaused) { qPaused = false; const o = document.getElementById('pauseov'); if (o) o.remove(); bgA.volume = 0.16; if (audio.getAttribute('src') && mode === 'ny' && !audio.ended) audio.play().catch(() => {}); const tb = document.getElementById('tb'); if (tb) { cancelAnimationFrame(raf); showTick(); } }
 });
 function showTick() {
   const tb = document.getElementById('tb'), cd = document.getElementById('cd'); if (!tb) return;

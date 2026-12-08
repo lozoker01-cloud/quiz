@@ -3,7 +3,7 @@ const app = document.getElementById('app');
 const render = h => { app.innerHTML = '<div class="screen">' + h + '</div>'; };
 const SHAPES = ['▲','◆','●','■'];
 let me = null, raf = null, moneyOn = false, tInt = null, B = null, BM = null, W = null, WM = null;
-let nyEnds = 0, nyOff = 0, nyPaused = false, nyScore = 0, GM = null, gmTo = '', gmText = '', lastScreen = null;
+let nyEnds = 0, nyOff = 0, nyPaused = false, nyPausedAt = 0, nyScore = 0, GM = null, gmTo = '', gmText = '', lastScreen = null;
 let avatar = localStorage.qavatar || AVATARS[Math.floor(Math.random() * AVATARS.length)];
 
 function joinForm(err = '') {
@@ -48,7 +48,6 @@ socket.on('lobby', () => me && !me.gm && me.kind && !lastScreen && wait('Вы в
 socket.on('intro', d => me && wait(`Раунд ${d.round}: ${d.title}`));
 socket.on('skipped', () => me && wait('Ведущий пропустил вопрос'));
 
-/* ---------- Квиз ---------- */
 function drawQuestion(q, emitName) {
   cancelAnimationFrame(raf);
   render(`<div class="pq"><div class="top"><span class="pill">${q.hard ? '🔥 ХАРД · ' : ''}${q.num ? 'Вопрос ' + q.num : esc(q.lvlTitle || 'Вопрос')}</span>
@@ -73,7 +72,6 @@ function drawQuestion(q, emitName) {
   });
   bindGuess();
 }
-let nyPausedAt = 0;
 socket.on('question', q => {
   if (!me) return;
   if (q.answered) return wait('Ответ принят. Ждём остальных…');
@@ -85,13 +83,14 @@ socket.on('ny:locked', () => me && !me.gm && wait('Ответ принят. Жд
 function drawResult(r) {
   cancelAnimationFrame(raf);
   const title = !r.answered ? '⏰ Время вышло' : r.correct ? '✅ Верно!' : '❌ Мимо';
-  const expl = r.exc ? String(r.exc).replace(/^✅ Верно\. /, '') : '';
+  const clean = s => String(s).replace(/^(✅ Верно|❌ Не так)\. /, '');
+  const expl = r.exc ? clean(r.exc) : '';
   render(`<div class="pform ${r.correct ? 'ok' : 'bad'}"><h1>${title}</h1>
     ${r.correct ? `<div class="gainbig">+${r.gain}</div>
       <p class="sub">за скорость: ${r.speed}${r.bonus ? ` · серия 🔥${r.streak}: +${r.bonus}` : ''}</p>` : ''}
     <p class="sub">Всего очков: <b>${r.score}</b> · место <b>${r.rank}</b></p>
     ${r.letter ? `<div class="xbox sm ok">✨ Открыта буква: <b>${esc(r.letter.ch)}</b></div>` : ''}
-    ${r.ex && !r.correct ? `<div class="xbox sm">Ваш ответ: ${esc(r.ex)}</div>` : ''}
+    ${r.ex && !r.correct ? `<div class="xbox sm">Ваш ответ: ${esc(clean(r.ex))}</div>` : ''}
     ${expl ? `<div class="xbox sm">📖 ${esc(expl)}</div>` : ''}</div>`);
 }
 socket.on('result', r => { if (me) drawResult(r); });
@@ -113,7 +112,6 @@ function drawFinal(board, title) {
 }
 socket.on('final', ({ board }) => { if (me) drawFinal(board); });
 
-/* ---------- Бункер ---------- */
 const BPH = { brief: 'Брифинг на главном экране', reveal: 'Откройте одну карту', discuss: 'Обсуждение — убеждайте других', vote: 'Голосуйте: кого изгнать?', result: 'Итог раунда на экране', final: 'Игра окончена' };
 function bTimer() {
   clearInterval(tInt);
@@ -180,8 +178,7 @@ socket.on('w:state', st => { W = st; if (WM) wRender(); });
 socket.on('w:me', m => { WM = m; wRender(); });
 socket.on('w:final', st => { W = st; wRender(); });
 
-/* ---------- Секретная игра: телефон игрока ---------- */
-function bindGuess(done) {
+function bindGuess() {
   const g = document.getElementById('g'), gb = document.getElementById('gb'), m = document.getElementById('gm');
   if (!gb) return;
   const send = () => {
@@ -192,12 +189,12 @@ function bindGuess(done) {
 }
 socket.on('ny:begin', () => document.body.classList.add('ny'));
 socket.on('ny:screen', p => {
-  if (!me || me.gm) { if (me && me.gm) lastScreen = p; if (me && me.gm) gmRender(); return; }
+  if (!me || me.gm) { if (me && me.gm) { lastScreen = p; gmRender(); } return; }
   lastScreen = p; cancelAnimationFrame(raf); clearInterval(tInt);
   document.body.classList.add('ny');
   const head = `<div class="nyhead">❄ ${esc(p.lvlTitle || p.title || '')} ❄</div>`;
   if (p.kind === 'q') return drawQuestion(p, 'ny:answer');
-  if (p.kind === 'story') render(`<div class="nystage">${head}<div class="storybox"><h1>${esc(p.title)}</h1><p class="storytext sm">${esc(p.text)}</p><p class="sub">🎙 Слушайте рассказ на большом экране</p></div></div>`);
+  if (p.kind === 'story') render(`<div class="nystage">${head}<div class="storybox"><h1>${esc(p.title)}</h1><p class="storytext sm">${esc(p.text)}</p><p class="sub">🎤 Ведущий читает рассказ вслух</p></div></div>`);
   else if (p.kind === 'round') render(`<div class="nystage center"><div class="bigemoji">${p.emoji || '🎄'}</div><h2>${esc(p.lvlTitle)}</h2><h1>${esc(p.title)}</h1><p class="sub">${esc(p.desc)}</p></div>`);
   else if (p.kind === 'code') {
     render(`<div class="nystage center"><h1>Волшебное слово</h1><div class="lettersrow">${p.pattern.map(c => `<span class="lt ${c === '_' ? '' : 'on'}">${c === '_' ? '' : esc(c)}</span>`).join('')}</div>
@@ -214,6 +211,7 @@ socket.on('ny:screen', p => {
     const off = p.now - Date.now();
     tInt = setInterval(() => { const el = document.getElementById('nycd'); if (!el) return clearInterval(tInt); const s = Math.max(0, Math.ceil((p.endsAt - (Date.now() + off)) / 1000)); el.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }, 300);
   } else if (p.kind === 'gate') render(`<div class="nystage center"><div class="bigemoji">🚪</div><h1>Ведущий решает, что дальше…</h1></div>`);
+  else if (p.kind === 'credits') render(`<div class="nystage center"><div class="bigemoji">🎬</div><h1>Титры</h1><p class="sub">Смотрите на большой экран</p></div>`);
   else if (p.kind === 'final') drawFinal(p.board, '🎄 С Новым годом! 🎄');
 });
 socket.on('ny:time', t => {
@@ -229,40 +227,46 @@ socket.on('ny:letter', d => { if (me && !me.gm) nyToast('✨ Открыта бу
 socket.on('ny:unlock', () => { if (me && !me.gm) nyToast('🚪 Двери уровней открываются!'); });
 function nyToast(t) { const el = document.createElement('div'); el.className = 'toast'; el.textContent = t; document.body.appendChild(el); if (navigator.vibrate) navigator.vibrate(80); setTimeout(() => el.remove(), 9000); }
 
-/* ---------- Секретная игра: панель ведущего (Admin) ---------- */
+/* ---------- Панель ведущего (Admin) ---------- */
 socket.on('gm:state', st => { if (me && me.gm) { GM = st; gmRender(); } });
 socket.on('gm:toast', t => nyToast(t));
-const PHN = { lobby: 'Ожидание', story: 'Рассказ', round: 'Раунд', q: 'Вопрос', reveal: 'Ответ', code: 'Волшебное слово', party: 'Праздник', riddle: 'Загадка', riddleok: 'Дверь открыта', break: 'Пауза/антракт', gate: 'Ожидает решения', final: 'Финал', loading: 'Загрузка' };
+const PHN = { lobby: 'Ожидание', story: 'Рассказ', round: 'Раунд', q: 'Вопрос', reveal: 'Ответ', code: 'Волшебное слово', party: 'Праздник', riddle: 'Загадка', riddleok: 'Дверь открыта', break: 'Пауза/антракт', gate: 'Ожидает решения', credits: 'Титры', final: 'Финал', loading: 'Загрузка' };
 function gmRender() {
   if (!me || !me.gm) return;
   const g = GM;
   if (!g) return render('<div class="pform"><h2>🎅 Ведущий</h2><p class="sub">Подключено. Ждём данные…</p></div>');
-  const ae = document.activeElement; const keepText = ae && ae.id === 'gmtext' ? ae.value : gmText; gmText = keepText || '';
-  const row = (arr) => `<div class="gmrow">${arr.join('')}</div>`;
+  const ae = document.activeElement; if (ae && ae.id === 'gmtext') { gmText = ae.value; return; }
+  const clean = s => String(s || '').replace(/^(✅ Верно|❌ Не так)\. /, '');
+  const row = arr => `<div class="gmrow">${arr.join('')}</div>`;
   const btn = (id, label, cls = '') => `<button class="gmb ${cls}" id="${id}">${label}</button>`;
-  const players = g.players.map(p => `<div class="gmp ${gmTo === p.name ? 'sel' : ''}"><span class="gpn" data-n="${esc(p.name)}">${p.avatar} ${esc(p.name)} <b>${p.score}</b>${p.online ? '' : ' 📴'}</span>
-    <span><button class="pm" data-n="${esc(p.name)}" data-d="-100">−100</button><button class="pm" data-n="${esc(p.name)}" data-d="100">+100</button><button class="pm" data-n="${esc(p.name)}" data-d="500">+500</button></span></div>`).join('');
+  const players = g.players.map(p => `<div class="gmp"><span class="gpn">${p.avatar} ${esc(p.name)} <b>${p.score}</b>${p.online ? '' : ' 📴'}</span>
+    <span><button class="pm h1" data-n="${esc(p.name)}">💡</button><button class="pm" data-n="${esc(p.name)}" data-d="-100">−100</button><button class="pm" data-n="${esc(p.name)}" data-d="100">+100</button><button class="pm" data-n="${esc(p.name)}" data-d="500">+500</button></span></div>`).join('');
+  if (!gmTo || !g.players.some(p => p.name === gmTo)) gmTo = g.players[0] ? g.players[0].name : '';
+  const opts = g.players.map(p => `<option value="${esc(p.name)}" ${p.name === gmTo ? 'selected' : ''}>${p.avatar} ${esc(p.name)}</option>`).join('');
   render(`<div class="gm"><div class="gmtop"><b>🎅 Ведущий</b><span class="pill">${PHN[g.phase] || g.phase}${g.lvl ? ' · ур. ' + g.lvl : ''}</span>${g.paused ? '<span class="pill red">⏸ ПАУЗА</span>' : ''}</div>
    ${g.phase === 'lobby' ? btn('gstart', '🎄 Запустить сказку', 'main') : ''}
+   ${g.story ? `<div class="gmq"><b>📖 Читайте вслух: ${esc(g.story.title)}</b><div style="font-size:17px;line-height:1.5">${esc(g.story.text)}</div>${btn('gnext0', '✅ Прочитал — Дальше', 'main')}</div>` : ''}
    ${g.q ? `<div class="gmq"><small>Вопрос:</small> ${esc(g.q.t)}<br><small>Верный ответ:</small> <b>${esc(g.q.correct)}</b>${g.q.hint ? '<br><small>Подсказка:</small> ' + esc(g.q.hint) : ''}
-     ${g.q.expl ? '<br><small>' + esc(String(g.q.expl).replace(/^✅ Верно\. /, '')) + '</small>' : ''}<br><small>Ответили: ${g.answered}/${g.total}</small></div>` : ''}
+     ${g.q.expl ? '<br><small>' + esc(clean(g.q.expl)) + '</small>' : ''}<br><small>Ответили: ${g.answered}/${g.total}</small></div>` : ''}
    ${g.riddle ? `<div class="gmq"><small>Ответ на загадку:</small> <b>${esc(g.riddle.answer)}</b></div>` : ''}
-   ${g.phase === 'code' || g.phase === 'q' || g.phase === 'reveal' ? `<div class="gmq"><small>Слово:</small> <b>${esc(g.word)}</b> · букв открыто ${g.letters}/${g.len}</div>` : ''}
+   ${['code', 'q', 'reveal'].includes(g.phase) ? `<div class="gmq"><small>Слово:</small> <b>${esc(g.word)}</b> · букв открыто ${g.letters}/${g.len}</div>` : ''}
    ${g.phase === 'gate' ? row([btn('gyes', '✅ Открыть доп. уровень', 'main'), btn('gno', '🎆 Завершить финалом')]) : ''}
    ${row([btn('gpause', g.paused ? '▶ Продолжить' : '⏸ Пауза'), btn('gnext', '⏭ Дальше'), btn('gskip', '🗑 Пропустить вопрос')])}
    ${row([btn('gt10', '+10 сек'), btn('gt30', '+30 сек'), btn('gtm10', '−10 сек')])}
    ${row([btn('gopen', '🔓 Открыть дверь'), btn('gletter', '🔤 Открыть букву'), btn('greplay', '🔁 Повтор экрана')])}
    <div class="gmq"><b>💡 Подсказки</b>
      ${row([btn('gh1', 'Всем: убрать вариант'), btn('gh2', 'Всем: подсказка вопроса')])}
-     <div class="sub">Кому: ${gmTo ? esc(gmTo) : 'выберите игрока ниже'}</div>
-     ${row([btn('gh3', 'Игроку: убрать вариант')])}
+     <div class="sub">Кому:</div><select id="gmsel" class="gmsel">${opts}</select>
+     ${row([btn('gh3', 'Ему: убрать вариант')])}
      <input id="gmtext" placeholder="Свой текст подсказки" value="${esc(gmText)}">
-     ${row([btn('gh4', 'Текст всем'), btn('gh5', 'Текст игроку')])}</div>
-   <div class="gmq"><b>🏆 Игроки и баллы</b><div class="gmplayers">${players}</div></div>
+     ${row([btn('gh4', 'Текст всем'), btn('gh5', 'Текст ему')])}</div>
+   <div class="gmq"><b>🏆 Игроки и баллы</b> <small>(💡 — подсказка «убрать вариант» этому игроку)</small><div class="gmplayers">${players}</div></div>
    ${btn('gend', '🎆 Завершить игру (финал)', 'danger')}</div>`);
   const on = (id, fn) => { const e = document.getElementById(id); if (e) e.onclick = fn; };
   const txt = () => (document.getElementById('gmtext') || {}).value || '';
+  const sel = () => (document.getElementById('gmsel') || {}).value || gmTo;
   on('gstart', () => socket.emit('gm:start'));
+  on('gnext0', () => socket.emit('gm:next'));
   on('gpause', () => socket.emit('gm:pause', !g.paused));
   on('gnext', () => socket.emit('gm:next')); on('gskip', () => confirm('Пропустить вопрос?') && socket.emit('gm:skipq'));
   on('gt10', () => socket.emit('gm:time', 10)); on('gt30', () => socket.emit('gm:time', 30)); on('gtm10', () => socket.emit('gm:time', -10));
@@ -271,11 +275,14 @@ function gmRender() {
   on('gend', () => confirm('Завершить игру финалом?') && socket.emit('gm:end'));
   on('gh1', () => socket.emit('gm:hint', { to: 'all', mode: 'eliminate' }));
   on('gh2', () => socket.emit('gm:hint', { to: 'all', mode: 'preset' }));
-  on('gh3', () => gmTo ? socket.emit('gm:hint', { to: gmTo, mode: 'eliminate' }) : nyToast('Выберите игрока'));
+  on('gh3', () => socket.emit('gm:hint', { to: sel(), mode: 'eliminate' }));
   on('gh4', () => { gmText = txt(); socket.emit('gm:hint', { to: 'all', mode: 'text', text: gmText }); });
-  on('gh5', () => { gmText = txt(); gmTo ? socket.emit('gm:hint', { to: gmTo, mode: 'text', text: gmText }) : nyToast('Выберите игрока'); });
-  document.querySelectorAll('.pm').forEach(b => b.onclick = () => socket.emit('gm:points', { name: b.dataset.n, delta: +b.dataset.d }));
-  document.querySelectorAll('.gpn').forEach(b => b.onclick = () => { gmTo = b.dataset.n; gmText = txt(); gmRender(); });
+  on('gh5', () => { gmText = txt(); socket.emit('gm:hint', { to: sel(), mode: 'text', text: gmText }); });
+  const se = document.getElementById('gmsel'); if (se) se.onchange = () => { gmTo = se.value; };
+  const te = document.getElementById('gmtext'); if (te) te.oninput = () => { gmText = te.value; };
+  document.querySelectorAll('.pm').forEach(b => b.onclick = () => b.classList.contains('h1')
+    ? socket.emit('gm:hint', { to: b.dataset.n, mode: 'eliminate' })
+    : socket.emit('gm:points', { name: b.dataset.n, delta: +b.dataset.d }));
 }
 
 socket.on('closed', () => { me = null; GM = null; joinForm('Игра закрыта хостом'); });
