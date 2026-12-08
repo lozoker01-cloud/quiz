@@ -39,12 +39,13 @@ socket.on('connect', () => {
 });
 socket.on('lobby', () => me && wait('Вы в игре! Ждите старта.'));
 socket.on('intro', d => me && wait(`Раунд ${d.round}: ${d.title}`));
+socket.on('skipped', () => me && wait('Ведущий пропустил вопрос'));
 
 socket.on('question', q => {
   if (!me) return;
   cancelAnimationFrame(raf);
   if (q.answered) return wait('Ответ принят. Ждём остальных…');
-  render(`<div class="pq"><div class="top"><span class="pill">Вопрос ${q.num}</span>
+  render(`<div class="pq"><div class="top"><span class="pill">${q.hard ? '🔥 ХАРД · ' : ''}Вопрос ${q.num}</span>
     <div class="phtimer"><div class="tbar"><div id="ptb"></div></div><b id="pcd"></b></div></div>
     <div class="pgrid">${q.options.map((o, i) => `<button class="pbtn c${i}" data-i="${i}">
       <b>${SHAPES[i]}</b><span>${esc(o)}</span></button>`).join('')}</div></div>`);

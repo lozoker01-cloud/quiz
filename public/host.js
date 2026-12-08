@@ -2,7 +2,7 @@ const socket = io();
 const app = document.getElementById('app');
 const audio = document.getElementById('audio');
 const SHAPES = ['▲','◆','●','■'];
-let raf = null, fadeInt = null, moneyOn = false;
+let raf = null, fadeInt = null, moneyOn = false, stage = 'menu';
 const render = h => { app.innerHTML = '<div class="screen">' + h + '</div>'; };
 const av = p => `<span class="av" style="background:${p.color}">${p.avatar}</span>`;
 
@@ -10,20 +10,36 @@ function setRate(r) {
   audio.defaultPlaybackRate = r; audio.playbackRate = r;
   audio.preservesPitch = false; audio.webkitPreservesPitch = false; audio.mozPreservesPitch = false;
 }
-function stopAudio() { audio.pause(); clearInterval(fadeInt); audio.volume = 1; setRate(1); }
+function stopAudio() { audio.pause(); audio.loop = false; clearInterval(fadeInt); audio.volume = 1; setRate(1); }
 function stopTimer() { cancelAnimationFrame(raf); raf = null; }
-function playUrl(url, from = 0, rate = 1) {
-  clearInterval(fadeInt); audio.volume = 1; setRate(rate);
+function playUrl(url, from = 0, rate = 1, loop = false) {
+  clearInterval(fadeInt); audio.volume = 1; audio.loop = loop; setRate(rate);
   if (audio.getAttribute('src') !== url) audio.src = url;
   setRate(rate);
   const go = () => { try { audio.currentTime = from; } catch (e) {} setRate(rate); audio.play().catch(() => {}); };
   if (audio.readyState >= 1) go(); else audio.addEventListener('loadedmetadata', go, { once: true });
 }
 
+/* Панель ведущего (планшет) */
+function hostBar(state) {
+  return `<div class="hostbar">
+    <span class="hb-label">🎤 Ведущий</span>
+    <button class="hb" id="hbSkip">⏭ Пропустить вопрос</button>
+    <button class="hb" id="hbHold" ${state === 'hold' ? 'disabled' : ''}>🎧 Дослушать песню</button>
+    <button class="hb main" id="hbNext">▶ ${state === 'question' ? 'Показать ответ' : 'Дальше'}</button></div>`;
+}
+function bindHostBar() {
+  const s = document.getElementById('hbSkip'), h = document.getElementById('hbHold'), n = document.getElementById('hbNext');
+  if (s) s.onclick = () => socket.emit('host:skipq');
+  if (h) h.onclick = () => socket.emit('host:hold');
+  if (n) n.onclick = () => socket.emit('host:skip');
+}
+
 async function menu() {
+  stage = 'menu';
   const games = await (await fetch('/api/games')).json();
   render(`<div class="center"><h1 class="logo">PartyQuiz</h1>
-    <p class="sub">Выберите игру. Телефоны станут пультами.</p>
+    <p class="sub">Выберите игру. Этот экран — ведущий, телефоны — пульты.</p>
     <div class="cards">${games.map((g, i) => `
       <button class="card g${i % 4}" data-id="${g.id}">
         <div class="emoji">${g.emoji}</div><h2>${esc(g.title)}</h2>
@@ -35,6 +51,7 @@ async function menu() {
 function create(game) {
   audio.play().catch(() => {});
   socket.emit('host:create', { game }, async ({ code }) => {
+    stage = 'lobby';
     const url = location.origin + '/play?code=' + code;
     const { img } = await (await fetch('/api/qr?u=' + encodeURIComponent(url))).json();
     render(`<div class="lobby">
@@ -61,22 +78,23 @@ socket.on('lobby', ({ board }) => {
 });
 
 socket.on('intro', d => {
-  stopAudio(); stopTimer();
+  stage = 'intro'; stopAudio(); stopTimer();
   render(`<div class="center intro"><div class="roundnum">Раунд ${d.round} из ${d.rounds}</div>
     <h1>${esc(d.title)}</h1><p class="sub">${esc(d.desc)}</p><span class="pill">${d.count} вопросов</span></div>`);
 });
 
 socket.on('question', q => {
-  stopTimer(); stopAudio();
+  stage = 'question'; stopTimer(); stopAudio();
   const hasImg = !!q.image, music = q.kind === 'music';
-  render(`<div class="qwrap">
-    <div class="top"><span class="pill">Раунд ${q.round} · ${q.num}/${q.total}</span>
-      <span class="cd" id="cd">${q.time}</span><span class="pill" id="ans">Ответили: 0</span></div>
+  render(`<div class="qwrap ${q.hard ? 'hard' : ''}">
+    <div class="top"><span class="pill">${q.hard ? '🔥 ХАРД · ' : ''}Раунд ${q.round} · ${q.num}/${q.total}${q.rate > 1 ? ' · ×' + q.rate : ''}${q.mult > 1 ? ' · очки ×' + q.mult : ''}</span>
+      <span class="cd" id="cd">${Math.round(q.time)}</span><span class="pill" id="ans">Ответили: 0</span></div>
     <div class="timebar"><div id="tb"></div></div>
     <h1 class="qtext ${hasImg ? 'small' : ''}">${music ? '<span class="eq"><i></i><i></i><i></i><i></i><i></i></span>' : ''}${esc(q.text)}</h1>
     ${hasImg ? `<div class="imgbox"><img id="qimg" referrerpolicy="no-referrer" src="${esc(q.image)}"></div>` : ''}
     <div class="opts">${q.options.map((o, i) => `<div class="opt c${i}" id="o${i}"><b>${SHAPES[i]}</b><span>${esc(o)}</span></div>`).join('')}</div>
-    <div id="after"></div></div>`);
+    <div id="after"></div></div>${hostBar('question')}`);
+  bindHostBar();
   const off = q.now - Date.now(), total = q.time * 1000;
   const ox = 20 + Math.random() * 60, oy = 20 + Math.random() * 60;
   const tb = document.getElementById('tb'), cd = document.getElementById('cd'), im = document.getElementById('qimg');
@@ -91,7 +109,7 @@ socket.on('question', q => {
     if (left > 0) raf = requestAnimationFrame(tick);
   };
   tick();
-  if (q.audio) playUrl(q.audio, 0, q.rate || 1);
+  if (q.audio) playUrl(q.audio, 0, q.rate || 1, !!q.loop);
 });
 
 socket.on('answered', ({ count, total }) => {
@@ -107,7 +125,7 @@ function boardHtml(board, showGain) {
 }
 
 socket.on('reveal', d => {
-  stopTimer();
+  stage = 'reveal'; stopTimer();
   const cd = document.getElementById('cd'); if (cd) cd.textContent = '0';
   const im = document.getElementById('qimg');
   if (im) { im.style.transition = 'filter .6s, transform .6s'; im.style.filter = 'none'; im.style.transform = 'none'; }
@@ -117,19 +135,30 @@ socket.on('reveal', d => {
     el.insertAdjacentHTML('beforeend', `<em>${d.counts[i]}</em>`);
   }
   if (d.info && audio.getAttribute('src')) {
-    clearInterval(fadeInt); audio.volume = 1; setRate(1);
-    try { audio.currentTime = d.ch; } catch (e) {}
+    clearInterval(fadeInt); audio.volume = 1; setRate(1); audio.loop = false;
+    if (d.ch > 0) { try { audio.currentTime = d.ch; } catch (e) {} }
     audio.play().catch(() => {});
   } else audio.pause();
   const a = document.getElementById('after');
   if (a) a.innerHTML = `${d.info ? `<div class="trackcard"><img src="${esc(d.info.cover)}"><div>${esc(d.info.track)}<small>${esc(d.info.artist)}</small></div></div>` : ''}
     ${d.fact ? `<div class="fact">${esc(d.fact)}</div>` : ''}<div class="mini glass">${boardHtml(d.board, true)}</div>`;
+  const hb = document.querySelector('.hostbar'); if (hb) { hb.outerHTML = hostBar('reveal'); bindHostBar(); }
 });
 
+socket.on('hold', () => {
+  stage = 'hold';
+  clearInterval(fadeInt); audio.volume = 1; setRate(1); audio.loop = false;
+  if (audio.getAttribute('src')) { try { audio.currentTime = 0; } catch (e) {} audio.play().catch(() => {}); }
+  const hb = document.querySelector('.hostbar'); if (hb) { hb.outerHTML = hostBar('hold'); bindHostBar(); }
+});
+
+socket.on('skipped', () => { stopAudio(); stopTimer(); });
+
 socket.on('scores', d => {
-  stopTimer(); stopAudio();
+  stage = 'scores'; stopTimer(); stopAudio();
   render(`<div class="center"><h1>${esc(d.title)}</h1><div class="mini big glass">${boardHtml(d.board, false)}</div>
-    ${d.audio ? '<div class="eq"><i></i><i></i><i></i><i></i><i></i></div>' : ''}</div>`);
+    ${d.audio ? '<div class="eq"><i></i><i></i><i></i><i></i><i></i></div>' : ''}</div>${hostBar('reveal')}`);
+  bindHostBar();
   if (d.audio) {
     playUrl(d.audio, 0, 1);
     const t0 = Date.now(), fadeStart = d.ms - 2500;
@@ -142,7 +171,7 @@ socket.on('scores', d => {
 });
 
 socket.on('final', ({ board }) => {
-  stopAudio(); stopTimer(); confetti();
+  stage = 'final'; stopAudio(); stopTimer(); confetti();
   const medals = ['🥇', '🥈', '🥉'];
   const order = [1, 0, 2].filter(i => board[i]);
   render(`<div class="center"><h1 class="logo">Финал</h1>
@@ -157,5 +186,10 @@ socket.on('final', ({ board }) => {
 });
 
 socket.on('closed', () => location.reload());
-document.addEventListener('keydown', e => { if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); socket.emit('host:skip'); } if (e.key === 'f') toggleFullscreen(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); socket.emit('host:skip'); }
+  if (e.key === 'f') toggleFullscreen();
+  if (e.key === 's') socket.emit('host:skipq');
+  if (e.key === 'h') socket.emit('host:hold');
+});
 menu();
