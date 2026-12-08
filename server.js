@@ -2,7 +2,7 @@ const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const QRCode = require('qrcode');
-const GAMES = Object.assign({}, require('./questions'), require('./questions_extra'), require('./questions_more'), require('./questions_ru'));
+const GAMES = Object.assign({}, require('./questions'), require('./questions_extra'), require('./questions_more'), require('./questions_ru'), require('./questions_party'));
 
 for (const g of Object.values(GAMES)) for (const rd of g.rounds) for (const q of rd.questions) {
   const right = q.o[q.c];
@@ -84,7 +84,7 @@ async function resolveImage(title) {
 /* ---------- Игра ---------- */
 const rooms = {};
 const QTIME = 20, INTRO = 4, ROUNDEND = 10;
-const INTERLUDES = ['Yakety Sax Boots Randolph', 'Pink Panther Theme Henry Mancini', 'Flight of the Bumblebee Rimsky-Korsakov', 'Can Can Offenbach', 'Hungarian Dance No. 5 Brahms'];
+const INTERLUDES = ['Pink Panther Theme Henry Mancini', 'The Pink Panther Theme Henry Mancini', 'Pink Panther Henry Mancini'];
 const AVATARS = ['🦊','🐼','🐯','🦁','🐸','🐵','🐙','🦄','🐲','🐧','🦉','🐶','🐱','🐰','🐨','🦖','👽','🤖','👻','🎃','🧙','🧛','🥷','👸'];
 const COLORS = ['#ff4d6d','#ffb703','#06d6a0','#4cc9f0','#b388ff','#ff8fab','#80ed99','#f9844a','#90e0ef','#e9c46a'];
 const genCode = () => {
@@ -99,9 +99,9 @@ const board = (r) => Object.values(r.players)
 function clear(r) { clearTimeout(r.timer); r.timer = null; }
 function later(r, ms, fn) { clear(r); r.timer = setTimeout(fn, ms); }
 
-function calcScore(elapsedMs, streak) {
-  const frac = Math.min(1, Math.max(0, elapsedMs / (QTIME * 1000)));
-  const speed = Math.round(1000 - 500 * frac);
+function calcScore(elapsedMs, streak, qMs, mult) {
+  const frac = Math.min(1, Math.max(0, elapsedMs / qMs));
+  const speed = Math.round((1000 - 500 * frac) * mult);
   const bonus = streak >= 2 ? Math.min(streak - 1, 5) * 50 : 0;
   return { speed, bonus, total: speed + bonus };
 }
@@ -121,9 +121,8 @@ async function roundEnd(r) {
   r.phase = 'roundEnd';
   Object.values(r.players).forEach(p => p.gain = 0);
   const b = board(r);
-  const order = INTERLUDES.slice().sort(() => Math.random() - .5);
   let m = {};
-  for (const pick of order.slice(0, 3)) { m = await resolvePreview(pick); if (m.url) break; }
+  for (const pick of INTERLUDES) { m = await resolvePreview(pick); if (m.url) break; }
   if (!rooms[r.code] || r.phase !== 'roundEnd') return;
   io.to(r.code).emit('scores', { board: b, title: 'Итоги раунда ' + r.ri, audio: m.url || null, ms: ROUNDEND * 1000 });
   later(r, ROUNDEND * 1000, () => intro(r));
@@ -154,15 +153,16 @@ async function nextQ(r) {
       r.cur.image = im.url;
     }
   }
-  r.phase = 'question'; r.qStart = Date.now();
+  r.phase = 'question'; r.qStart = Date.now(); r.qMs = (q.tm || QTIME) * 1000;
   Object.values(r.players).forEach(p => { p.answer = null; p.gain = 0; p.speed = 0; p.bonus = 0; });
   io.to(r.code).emit('question', {
     round: r.ri + 1, num: r.qi + 1, total: rd.questions.length,
-    text: q.t, options: q.o, time: QTIME, now: Date.now(), endsAt: r.qStart + QTIME * 1000,
+    text: q.t, options: q.o, time: r.qMs / 1000, now: Date.now(), endsAt: r.qStart + r.qMs,
     audio: r.cur.audio ? r.cur.audio.url : (q.f ? '/music/' + q.f : null), rate: q.rate || 1,
+    loop: r.qMs > 25000, hard: !!q.tm, mult: q.mult || 1,
     image: r.cur.image || null, mode: q.m || 'plain', kind: q.s || q.f ? 'music' : 'text'
   });
-  later(r, QTIME * 1000, () => reveal(r));
+  later(r, r.qMs, () => reveal(r));
 }
 function reveal(r) {
   if (r.phase !== 'question') return;
@@ -177,7 +177,7 @@ function reveal(r) {
   const a = r.cur && r.cur.audio;
   io.to(r.code).emit('reveal', {
     correct: q.c, counts, board: b, fact: q.i || '',
-    ch: q.ch || 12, info: a ? { artist: a.artist, track: a.track, cover: a.cover } : null
+    ch: q.ch === undefined ? 12 : q.ch, info: a ? { artist: a.artist, track: a.track, cover: a.cover } : null
   });
   Object.values(r.players).forEach(p => {
     if (!p.sid) return;
@@ -197,7 +197,7 @@ io.on('connection', (s) => {
   s.on('host:create', ({ game }, cb) => {
     if (!GAMES[game]) return;
     const code = genCode();
-    rooms[code] = { code, game, host: s.id, players: {}, phase: 'lobby', ri: 0, qi: -1 };
+    rooms[code] = { code, game, host: s.id, players: {}, phase: 'lobby', ri: 0, qi: -1, qMs: QTIME * 1000 };
     s.join(code); s.data.code = code; s.data.host = true;
     cb && cb({ code });
   });
@@ -209,9 +209,27 @@ io.on('connection', (s) => {
     const r = rooms[s.data.code];
     if (!r || !s.data.host) return;
     if (r.phase === 'question') reveal(r);
-    else if (r.phase === 'reveal') nextQ(r);
+    else if (r.phase === 'reveal' || r.phase === 'hold') nextQ(r);
     else if (r.phase === 'intro') nextQ(r);
     else if (r.phase === 'roundEnd') intro(r);
+  });
+  /* Ведущий: пропустить вопрос целиком (очки за него отменяются) */
+  s.on('host:skipq', () => {
+    const r = rooms[s.data.code];
+    if (!r || !s.data.host) return;
+    if (r.phase === 'question' || r.phase === 'reveal' || r.phase === 'hold') {
+      if (r.phase === 'question') Object.values(r.players).forEach(p => { p.score -= p.gain || 0; p.gain = 0; });
+      clear(r);
+      io.to(r.code).emit('skipped');
+      nextQ(r);
+    }
+  });
+  /* Ведущий: остановить авто-переход и дослушать песню с начала */
+  s.on('host:hold', () => {
+    const r = rooms[s.data.code];
+    if (!r || !s.data.host) return;
+    if (r.phase === 'question') reveal(r);
+    if (r.phase === 'reveal') { clear(r); r.phase = 'hold'; io.to(r.host).emit('hold'); }
   });
 
   s.on('player:join', ({ code, name, avatar }, cb) => {
@@ -234,8 +252,8 @@ io.on('connection', (s) => {
     io.to(r.host).emit('lobby', { board: board(r) });
     if (r.phase === 'question') {
       const q = GAMES[r.game].rounds[r.ri].questions[r.qi];
-      s.emit('question', { round: r.ri + 1, num: r.qi + 1, options: q.o, time: QTIME, now: Date.now(),
-        endsAt: r.qStart + QTIME * 1000, rejoin: true, answered: p.answer != null });
+      s.emit('question', { round: r.ri + 1, num: r.qi + 1, options: q.o, time: r.qMs / 1000, now: Date.now(),
+        endsAt: r.qStart + r.qMs, rejoin: true, answered: p.answer != null });
     }
   });
   s.on('player:answer', (idx) => {
@@ -244,12 +262,12 @@ io.on('connection', (s) => {
     const p = r.players[s.data.pname];
     if (!p || p.answer != null || ![0,1,2,3].includes(idx)) return;
     const elapsed = Date.now() - r.qStart;
-    if (elapsed > QTIME * 1000 + 700) return;
+    if (elapsed > r.qMs + 700) return;
     const q = GAMES[r.game].rounds[r.ri].questions[r.qi];
     p.answer = idx;
     if (idx === q.c) {
       p.streak = (p.streak || 0) + 1;
-      const sc = calcScore(elapsed, p.streak);
+      const sc = calcScore(elapsed, p.streak, r.qMs, q.mult || 1);
       p.speed = sc.speed; p.bonus = sc.bonus; p.gain = sc.total;
       p.score += sc.total;
     } else { p.streak = 0; }
