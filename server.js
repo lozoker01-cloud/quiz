@@ -2,11 +2,16 @@ const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const QRCode = require('qrcode');
-const GAMES = Object.assign({}, require('./questions_rgsu'), require('./questions_cinema'), require('./questions'), require('./questions_extra'), require('./questions_more'), require('./questions_ru'), require('./questions_party'));
-const SPECIAL = {
-  bunker: { id: 'bunker', title: 'Бункер', emoji: '🛡️', desc: 'Выживание: карточки на телефонах, задания на главном экране', meta: 'от 3 до 15 игроков' },
-  whoami: { id: 'whoami', title: 'Кто я?', emoji: '🎭', desc: 'Угадай своего персонажа — его видят все, кроме тебя', meta: 'от 2 игроков · 150+ персонажей' }
-};
+
+const tryReq = p => { try { return require(p); } catch (e) { if (e.code !== 'MODULE_NOT_FOUND') throw e; return null; } };
+const GAMES = Object.assign({}, ...['./questions_rgsu', './questions_cinema', './questions', './questions_extra', './questions_more', './questions_ru', './questions_party'].map(p => tryReq(p) || {}));
+const SPECIAL = {};
+if (tryReq('./bunker')) SPECIAL.bunker = { id: 'bunker', title: 'Бункер', emoji: '🛡️', desc: 'Выживание: карточки на телефонах, задания на главном экране', meta: 'от 3 до 15 игроков' };
+if (tryReq('./whoami')) SPECIAL.whoami = { id: 'whoami', title: 'Кто я?', emoji: '🎭', desc: 'Угадай своего персонажа — его видят все, кроме тебя', meta: 'от 2 игроков · 150+ персонажей' };
+
+const SECRET_CODE = process.env.SECRET_CODE || '211оса2026';
+const GM_PASS = process.env.GM_PASS || '4598';
+const lat2cyr = s => String(s).toLowerCase().replace(/\s/g, '').replace(/o/g, 'о').replace(/c/g, 'с').replace(/a/g, 'а');
 
 for (const g of Object.values(GAMES)) for (const rd of g.rounds) for (const q of rd.questions) {
   const idx = [0, 1, 2, 3];
@@ -29,9 +34,8 @@ app.get('/api/games', (_, res) => {
   }));
   const front = ['rgsu', 'cinema2'];
   const top = front.map(id => quiz.find(g => g.id === id)).filter(Boolean);
-  res.json([...top, SPECIAL.bunker, SPECIAL.whoami, ...quiz.filter(g => !front.includes(g.id))]);
+  res.json([...top, ...Object.values(SPECIAL), ...quiz.filter(g => !front.includes(g.id))]);
 });
-
 app.get('/api/qr', async (req, res) => {
   res.json({ img: await QRCode.toDataURL(String(req.query.u || ''), { margin: 1, width: 360 }) });
 });
@@ -73,6 +77,30 @@ async function resolvePreview(q, must) {
 }
 app.get('/api/preview', async (req, res) => res.json(await resolvePreview(String(req.query.q || ''))));
 
+/* Все доступные превью исполнителя (фоновая музыка) */
+async function getArtistTracks() {
+  if (cache.has('artist:pleka')) return cache.get('artist:pleka');
+  const out = [], seen = new Set();
+  for (const term of ['plenka', 'pleka', 'плёнка pleka']) {
+    for (const country of ['US', 'RU']) {
+      try {
+        const j = await getJson('https://itunes.apple.com/search?media=music&entity=song&attribute=artistTerm&limit=50&country=' + country + '&term=' + encodeURIComponent(term));
+        for (const r of j.results || []) {
+          const a = String(r.artistName || '').toLowerCase().replace(/[^a-zа-я0-9]/g, '');
+          if (!r.previewUrl || !(a === 'plenka' || a === 'pleka') || seen.has(r.trackId)) continue;
+          seen.add(r.trackId); out.push(r.previewUrl);
+        }
+      } catch (e) {}
+    }
+    if (out.length >= 10) break;
+  }
+  if (!out.length) {
+    for (const t of ['Nostalgia plenka', 'Call Me plenka', 'Nightmare plenka']) { const m = await resolvePreview(t); if (m.url && !out.includes(m.url)) out.push(m.url); }
+  }
+  cache.set('artist:pleka', out);
+  return out;
+}
+
 async function resolveMovie(term) {
   const key = 'mv:' + term;
   if (cache.has(key)) return cache.get(key);
@@ -94,7 +122,6 @@ async function resolveMovie(term) {
   }
   return {};
 }
-
 async function resolveImage(title) {
   const key = 'img:' + title;
   if (cache.has(key)) return cache.get(key);
@@ -124,15 +151,17 @@ const board = (r) => Object.values(r.players)
 function clear(r) { clearTimeout(r.timer); r.timer = null; }
 function later(r, ms, fn) { clear(r); r.timer = setTimeout(fn, ms); }
 
-const bunker = require('./bunker')(io, { clear, later });
-const whoami = require('./whoami')(io, { clear, later });
-
+const bMod = tryReq('./bunker'), wMod = tryReq('./whoami');
+const bunker = bMod ? bMod(io, { clear, later }) : null;
+const whoami = wMod ? wMod(io, { clear, later }) : null;
 function calcScore(elapsedMs, streak, qMs, mult) {
   const frac = Math.min(1, Math.max(0, elapsedMs / qMs));
   const speed = Math.round((1000 - 500 * frac) * mult);
   const bonus = streak >= 2 ? Math.min(streak - 1, 5) * 50 : 0;
   return { speed, bonus, total: speed + bonus };
 }
+const secretMod = tryReq('./secret');
+const secret = secretMod ? secretMod(io, { resolvePreview, resolveMovie, getArtistTracks, calcScore, boardOf: board, rooms }) : null;
 
 function startGame(r) {
   r.ri = 0; r.qi = -1; r.phase = 'intro'; r.bgi = Math.floor(Math.random() * 6);
@@ -244,22 +273,30 @@ function finish(r) {
 }
 
 io.on('connection', (s) => {
-  bunker.attach(s, rooms);
-  whoami.attach(s, rooms);
+  if (bunker) bunker.attach(s, rooms);
+  if (whoami) whoami.attach(s, rooms);
+  if (secret) secret.attach(s, rooms);
 
-  s.on('host:create', ({ game }, cb) => {
-    const kind = SPECIAL[game] ? game : (GAMES[game] ? 'quiz' : null);
+  s.on('host:create', ({ game, code: secretCode }, cb) => {
+    let kind;
+    if (game === 'secret') {
+      if (!secret) return cb && cb({ error: 'Секретный модуль не установлен' });
+      if (lat2cyr(secretCode) !== lat2cyr(SECRET_CODE)) return cb && cb({ error: 'Неверный код доступа' });
+      kind = 'secret';
+    } else kind = SPECIAL[game] ? game : (GAMES[game] ? 'quiz' : null);
     if (!kind) return;
     const code = genCode();
     rooms[code] = { code, game, kind, host: s.id, players: {}, phase: 'lobby', ri: 0, qi: -1, qMs: QTIME * 1000 };
+    if (kind === 'secret') secret.init(rooms[code]);
     s.join(code); s.data.code = code; s.data.host = true;
-    cb && cb({ code });
+    cb && cb({ code, kind });
   });
   s.on('host:start', () => {
     const r = rooms[s.data.code];
     if (!r || !s.data.host || r.phase !== 'lobby' || !Object.keys(r.players).length) return;
     if (r.kind === 'bunker') return void bunker.start(r);
     if (r.kind === 'whoami') return void whoami.start(r);
+    if (r.kind === 'secret') return void secret.begin(r);
     startGame(r);
   });
   s.on('host:skip', () => {
@@ -287,12 +324,21 @@ io.on('connection', (s) => {
     if (r.phase === 'reveal') { clear(r); r.phase = 'hold'; io.to(r.host).emit('hold'); }
   });
 
-  s.on('player:join', ({ code, name, avatar }, cb) => {
+  s.on('player:join', ({ code, name, avatar, pass }, cb) => {
     const r = rooms[code];
     if (!r) return cb({ error: 'Комната не найдена' });
     name = String(name || '').trim().slice(0, 14);
     if (!name) return cb({ error: 'Введите имя' });
     const key = name.toLowerCase();
+    if (key === 'admin') {
+      if (r.kind !== 'secret') return cb({ error: 'Режим ведущего работает только в секретной игре' });
+      if (String(pass || '') !== GM_PASS) return cb({ error: 'Неверный пароль ведущего' });
+      r.gm = s.id; s.join(code); s.data.code = code; s.data.gm = true;
+      cb({ ok: true, gm: true, name: 'Admin', color: '#ffd23f', avatar: '🎅', kind: 'secret' });
+      secret.syncGm(r, s);
+      if (r.s.screen) s.emit('ny:screen', r.s.screen);
+      return;
+    }
     let p = r.players[key];
     if (!p) {
       if (r.phase !== 'lobby') return cb({ error: 'Игра уже идёт' });
@@ -305,7 +351,8 @@ io.on('connection', (s) => {
     s.join(code); s.data.code = code; s.data.pname = key;
     cb({ ok: true, name: p.name, color: p.color, avatar: p.avatar, kind: r.kind });
     io.to(r.host).emit('lobby', { board: board(r) });
-    if (r.kind === 'bunker' && r.b && r.phase !== 'lobby') bunker.sync(r, p, s);
+    if (r.kind === 'secret') { secret.sync(r, p, s); if (r.gm) secret.syncGm(r, io.sockets.sockets.get(r.gm) || s); }
+    else if (r.kind === 'bunker' && r.b && r.phase !== 'lobby') bunker.sync(r, p, s);
     else if (r.kind === 'whoami' && r.w && r.phase !== 'lobby') whoami.sync(r, p, s);
     else if (r.phase === 'question') {
       s.emit('question', { round: r.ri + 1, num: r.qi + 1, options: GAMES[r.game].rounds[r.ri].questions[r.qi].o, time: r.qMs / 1000, now: Date.now(),
@@ -336,7 +383,8 @@ io.on('connection', (s) => {
   s.on('disconnect', () => {
     const r = rooms[s.data.code];
     if (!r) return;
-    if (s.data.host) { clear(r); io.to(r.code).emit('closed'); delete rooms[r.code]; return; }
+    if (s.data.host) { clear(r); if (r.s && r.s.tid) clearTimeout(r.s.tid); io.to(r.code).emit('closed'); delete rooms[r.code]; return; }
+    if (s.data.gm) { if (r.gm === s.id) r.gm = null; return; }
     const p = r.players[s.data.pname];
     if (p) {
       p.online = false;
