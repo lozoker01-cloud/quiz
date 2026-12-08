@@ -3,7 +3,7 @@ const app = document.getElementById('app');
 const audio = document.getElementById('audio');
 const SHAPES = ['▲','◆','●','■'];
 let raf = null, fadeInt = null, moneyOn = false, bgActive = false, mode = 'menu', bState = null, wState = null, tInt = null;
-let qEnds = 0, qTotal = 1, qOff = 0, qPaused = false, qPausedAt = 0, sentNear = false, partyFull = false;
+let qEnds = 0, qTotal = 1, qOff = 0, qPaused = false, qPausedAt = 0, sentNear = false, partyFull = false, curBgVol = 0.15;
 const render = h => { app.innerHTML = '<div class="screen">' + h + '</div>'; };
 const av = p => `<span class="av" style="background:${p.color}">${p.avatar}</span>`;
 (function injectCss() {
@@ -36,11 +36,16 @@ function setRate(r) {
 function stopAudio() { audio.pause(); audio.loop = false; clearInterval(fadeInt); audio.volume = 1; setRate(1); bgActive = false; sentNear = false; }
 function stopTimer() { cancelAnimationFrame(raf); raf = null; clearInterval(tInt); }
 function stopVideo() { const v = document.getElementById('qvid'); if (v) { v.pause(); } }
+/* from < 0 — автоматически стартовать с припева (~35% трека) */
 function playUrl(url, from = 0, rate = 1, loop = false, vol = 1) {
   clearInterval(fadeInt); audio.volume = vol; audio.loop = loop; setRate(rate);
   if (audio.getAttribute('src') !== url) audio.src = url;
   setRate(rate);
-  const go = () => { try { audio.currentTime = from; } catch (e) {} setRate(rate); audio.volume = vol; audio.play().catch(() => {}); };
+  const go = () => {
+    let f = from;
+    if (f < 0) f = audio.duration && isFinite(audio.duration) ? Math.max(0, Math.min(audio.duration - 25, Math.floor(audio.duration * 0.35))) : 0;
+    try { audio.currentTime = f; } catch (e) {} setRate(rate); audio.volume = vol; audio.play().catch(() => {});
+  };
   if (audio.readyState >= 1) go(); else audio.addEventListener('loadedmetadata', go, { once: true });
 }
 audio.addEventListener('ended', () => { if (mode === 'ny' && !audio.loop) socket.emit('ny:audioended'); });
@@ -62,17 +67,17 @@ function bindHostBar() {
   if (n) n.onclick = () => socket.emit('host:skip');
 }
 
-/* фоновая музыка секретной игры: «разблокируем» звук по клику */
-const bgA = new Audio(); bgA.volume = 0.16;
+const bgA = new Audio(); bgA.volume = 0.15;
 const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
 let bgList = [], bgIdx = 0, bgWanted = false;
 function unlockAudio() { try { bgA.src = SILENT; bgA.play().catch(() => {}); audio.play().catch(() => {}); } catch (e) {} }
 function nyBgNext() { if (!bgList.length) return; bgA.src = bgList[bgIdx++ % bgList.length]; bgA.play().catch(() => {}); }
 bgA.addEventListener('ended', () => { if (bgA.src.startsWith('data:')) return; nyBgNext(); });
 function nyBgPlay(vol) {
-  bgWanted = true; if (vol !== undefined) bgA.volume = vol;
+  bgWanted = true; if (vol !== undefined) { curBgVol = vol; bgA.volume = vol; }
   if (!bgList.length) return;
-  if (bgA.paused || bgA.src.startsWith('data:')) { if (bgA.src.startsWith('data:') || !bgA.src) nyBgNext(); else bgA.play().catch(() => {}); }
+  if (!bgA.src || bgA.src.startsWith('data:')) nyBgNext();
+  else if (bgA.paused) bgA.play().catch(() => {});
 }
 function nyBgPause() { bgWanted = false; bgA.pause(); }
 
@@ -167,8 +172,11 @@ function showQuestion(q, o) {
   };
   tick();
   const v = document.getElementById('qvid'); if (v) { v.currentTime = 0; v.play().catch(() => {}); }
-  if (q.audio) { if (o.ny) nyBgPause(); partyFull = false; playUrl(q.audio, 0, q.rate || 1, !!q.loop); }
-  else if (q.bg && !o.ny) { bgActive = true; playUrl(q.bg, 0, 1, true, 0.22); }
+  if (q.audio) {
+    if (o.ny) nyBgPause();
+    partyFull = false;
+    playUrl(q.audio, (o.ny && q.full) ? (q.from >= 0 ? q.from : -1) : 0, q.rate || 1, !!q.loop);
+  } else if (q.bg && !o.ny) { bgActive = true; playUrl(q.bg, 0, 1, true, 0.22); }
 }
 socket.on('question', q => { mode = 'quiz'; showQuestion(q, { bar: true }); });
 socket.on('answered', ({ count, total }) => { const e = document.getElementById('ans'); if (e) e.textContent = `Ответили: ${count}/${total}`; });
@@ -322,7 +330,7 @@ socket.on('w:state', st => { wState = st; whoRender(); });
 socket.on('w:final', st => { wState = st; whoRender(); });
 
 /* ---------- Секретная игра ---------- */
-socket.on('ny:bg', ({ tracks }) => { bgList = tracks.slice().sort(() => Math.random() - .5); if (bgWanted) nyBgPlay(); });
+socket.on('ny:bg', ({ tracks }) => { bgList = tracks.slice(); if (bgWanted) nyBgPlay(); });
 socket.on('ny:begin', () => { document.body.classList.add('ny'); });
 function nyTimer(endsAt, now, cdId) {
   clearInterval(tInt);
@@ -335,15 +343,15 @@ socket.on('ny:screen', p => {
   mode = 'ny'; document.body.classList.add('ny');
   stopTimer(); clearInterval(fadeInt);
   if (p.kind !== 'party' && p.kind !== 'q' && p.kind !== 'credits') stopAudio();
+  const bgv = p.bgvol !== undefined ? p.bgvol : 0.15;
   if (p.kind === 'q') {
     showQuestion(p, { ny: true, pill: (p.lvlTitle || '') });
-    if (p.bg) { stopAudio(); nyBgPlay(0.16); } else nyBgPause();
+    if (p.bg) { stopAudio(); nyBgPlay(bgv); } else nyBgPause();
     return;
   }
   stopVideo();
   if (p.kind === 'party' || p.kind === 'credits') nyBgPause();
-  else if (p.kind === 'break') nyBgPlay(0.6);
-  else if (KIND_BG[p.kind]) nyBgPlay(0.16);
+  else if (KIND_BG[p.kind]) nyBgPlay(bgv);
   const top = `<div class="nyhead">❄ ${esc(p.lvlTitle || p.title || '')} ❄</div>`;
   if (p.kind === 'story') {
     render(`<div class="nystage">${top}<div class="storybox"><h1>${esc(p.title)}</h1><p class="storytext">${esc(p.text)}</p><p class="storyhint">🎤 Ведущий читает вслух и нажимает «Дальше» на своём телефоне</p></div></div>`);
@@ -375,13 +383,13 @@ socket.on('ny:screen', p => {
       ${p.lines.map(l => l.b ? `<div class="ca">${esc(l.a)}</div><div class="cb">${esc(l.b)}</div>` : `<div class="cb" style="margin-top:50px">${esc(l.a)}</div>`).join('')}</div></div>`);
     if (p.audio) playUrl(p.audio, 0, 1, false, 1);
   } else if (p.kind === 'final') {
-    finalScreen(p.board, '🎄 С Новым годом! 🎄'); nyBgPlay(0.3);
+    finalScreen(p.board, '🎄 С Новым годом! 🎄'); nyBgPlay(bgv);
   }
 });
 socket.on('ny:time', t => {
   if (t.endsAt && document.getElementById('tb')) { qEnds = t.endsAt; qOff = t.now - Date.now(); }
-  if (t.paused && !qPaused) { qPaused = true; qPausedAt = Date.now(); audio.pause(); bgA.volume = 0.08; document.body.insertAdjacentHTML('beforeend', '<div id="pauseov" class="pauseov">⏸ Пауза</div>'); }
-  if (!t.paused && qPaused) { qPaused = false; const o = document.getElementById('pauseov'); if (o) o.remove(); bgA.volume = 0.16; if (audio.getAttribute('src') && mode === 'ny' && !audio.ended) audio.play().catch(() => {}); const tb = document.getElementById('tb'); if (tb) { cancelAnimationFrame(raf); showTick(); } }
+  if (t.paused && !qPaused) { qPaused = true; qPausedAt = Date.now(); audio.pause(); bgA.volume = Math.min(curBgVol, 0.08); document.body.insertAdjacentHTML('beforeend', '<div id="pauseov" class="pauseov">⏸ Пауза</div>'); }
+  if (!t.paused && qPaused) { qPaused = false; const o = document.getElementById('pauseov'); if (o) o.remove(); bgA.volume = curBgVol; if (audio.getAttribute('src') && mode === 'ny' && !audio.ended) audio.play().catch(() => {}); const tb = document.getElementById('tb'); if (tb) { cancelAnimationFrame(raf); showTick(); } }
 });
 function showTick() {
   const tb = document.getElementById('tb'), cd = document.getElementById('cd'); if (!tb) return;
