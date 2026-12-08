@@ -6,12 +6,17 @@ let raf = null, fadeInt = null, moneyOn = false;
 const render = h => { app.innerHTML = '<div class="screen">' + h + '</div>'; };
 const av = p => `<span class="av" style="background:${p.color}">${p.avatar}</span>`;
 
-function stopAudio() { audio.pause(); clearInterval(fadeInt); audio.volume = 1; }
+function setRate(r) {
+  audio.defaultPlaybackRate = r; audio.playbackRate = r;
+  audio.preservesPitch = false; audio.webkitPreservesPitch = false; audio.mozPreservesPitch = false;
+}
+function stopAudio() { audio.pause(); clearInterval(fadeInt); audio.volume = 1; setRate(1); }
 function stopTimer() { cancelAnimationFrame(raf); raf = null; }
-function playUrl(url, from = 0) {
-  clearInterval(fadeInt); audio.volume = 1;
+function playUrl(url, from = 0, rate = 1) {
+  clearInterval(fadeInt); audio.volume = 1; setRate(rate);
   if (audio.getAttribute('src') !== url) audio.src = url;
-  const go = () => { try { audio.currentTime = from; } catch (e) {} audio.play().catch(() => {}); };
+  setRate(rate);
+  const go = () => { try { audio.currentTime = from; } catch (e) {} setRate(rate); audio.play().catch(() => {}); };
   if (audio.readyState >= 1) go(); else audio.addEventListener('loadedmetadata', go, { once: true });
 }
 
@@ -86,7 +91,7 @@ socket.on('question', q => {
     if (left > 0) raf = requestAnimationFrame(tick);
   };
   tick();
-  if (q.audio) playUrl(q.audio, 0);
+  if (q.audio) playUrl(q.audio, 0, q.rate || 1);
 });
 
 socket.on('answered', ({ count, total }) => {
@@ -111,8 +116,11 @@ socket.on('reveal', d => {
     el.classList.add(i === d.correct ? 'right' : 'wrong');
     el.insertAdjacentHTML('beforeend', `<em>${d.counts[i]}</em>`);
   }
-  if (d.info && audio.getAttribute('src')) { clearInterval(fadeInt); audio.volume = 1; try { audio.currentTime = d.ch; } catch (e) {} audio.play().catch(() => {}); }
-  else audio.pause();
+  if (d.info && audio.getAttribute('src')) {
+    clearInterval(fadeInt); audio.volume = 1; setRate(1);
+    try { audio.currentTime = d.ch; } catch (e) {}
+    audio.play().catch(() => {});
+  } else audio.pause();
   const a = document.getElementById('after');
   if (a) a.innerHTML = `${d.info ? `<div class="trackcard"><img src="${esc(d.info.cover)}"><div>${esc(d.info.track)}<small>${esc(d.info.artist)}</small></div></div>` : ''}
     ${d.fact ? `<div class="fact">${esc(d.fact)}</div>` : ''}<div class="mini glass">${boardHtml(d.board, true)}</div>`;
@@ -123,7 +131,7 @@ socket.on('scores', d => {
   render(`<div class="center"><h1>${esc(d.title)}</h1><div class="mini big glass">${boardHtml(d.board, false)}</div>
     ${d.audio ? '<div class="eq"><i></i><i></i><i></i><i></i><i></i></div>' : ''}</div>`);
   if (d.audio) {
-    playUrl(d.audio, 4);
+    playUrl(d.audio, 0, 1);
     const t0 = Date.now(), fadeStart = d.ms - 2500;
     fadeInt = setInterval(() => {
       const e = Date.now() - t0;
