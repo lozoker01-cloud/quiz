@@ -2,7 +2,7 @@ const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const QRCode = require('qrcode');
-const GAMES = Object.assign({}, require('./questions'), require('./questions_extra'), require('./questions_more'));
+const GAMES = Object.assign({}, require('./questions'), require('./questions_extra'), require('./questions_more'), require('./questions_ru'));
 
 for (const g of Object.values(GAMES)) for (const rd of g.rounds) for (const q of rd.questions) {
   const right = q.o[q.c];
@@ -31,7 +31,8 @@ app.get('/api/qr', async (req, res) => {
 const cache = new Map();
 const tokens = s => String(s).toLowerCase().replace(/[^\p{L}\p{N} ]/gu, ' ').split(/\s+/).filter(Boolean);
 async function resolvePreview(q, must) {
-  const key = q + '|' + (must || '');
+  const musts = must ? [].concat(must).map(x => x.toLowerCase()) : null;
+  const key = q + '|' + (musts ? musts.join(',') : '');
   if (cache.has(key)) return cache.get(key);
   const qt = tokens(q);
   for (const country of ['RU', 'US']) {
@@ -42,7 +43,11 @@ async function resolvePreview(q, must) {
       const j = await (await fetch(url, { signal: ctl.signal })).json();
       clearTimeout(t);
       const list = (j.results || []).filter(r => r.previewUrl)
-        .filter(r => !must || (r.trackName + ' ' + (r.collectionName || '')).toLowerCase().includes(must))
+        .filter(r => {
+          if (!musts) return true;
+          const hay = (r.trackName + ' ' + (r.collectionName || '')).toLowerCase();
+          return musts.some(m => hay.includes(m));
+        })
         .map(r => {
           const rt = new Set(tokens(r.artistName + ' ' + r.trackName));
           return { r, score: qt.filter(x => rt.has(x)).length };
@@ -79,7 +84,7 @@ async function resolveImage(title) {
 /* ---------- Игра ---------- */
 const rooms = {};
 const QTIME = 20, INTRO = 4, ROUNDEND = 10;
-const INTERLUDES = ['Vivaldi Four Seasons Spring', 'Mozart Eine kleine Nachtmusik', 'Debussy Clair de Lune', 'Ludovico Einaudi Nuvole Bianche', 'Daft Punk Around the World'];
+const INTERLUDES = ['Yakety Sax Boots Randolph', 'Pink Panther Theme Henry Mancini', 'Flight of the Bumblebee Rimsky-Korsakov', 'Can Can Offenbach', 'Hungarian Dance No. 5 Brahms'];
 const AVATARS = ['🦊','🐼','🐯','🦁','🐸','🐵','🐙','🦄','🐲','🐧','🦉','🐶','🐱','🐰','🐨','🦖','👽','🤖','👻','🎃','🧙','🧛','🥷','👸'];
 const COLORS = ['#ff4d6d','#ffb703','#06d6a0','#4cc9f0','#b388ff','#ff8fab','#80ed99','#f9844a','#90e0ef','#e9c46a'];
 const genCode = () => {
@@ -116,8 +121,9 @@ async function roundEnd(r) {
   r.phase = 'roundEnd';
   Object.values(r.players).forEach(p => p.gain = 0);
   const b = board(r);
-  const pick = INTERLUDES[Math.floor(Math.random() * INTERLUDES.length)];
-  const m = await resolvePreview(pick);
+  const order = INTERLUDES.slice().sort(() => Math.random() - .5);
+  let m = {};
+  for (const pick of order.slice(0, 3)) { m = await resolvePreview(pick); if (m.url) break; }
   if (!rooms[r.code] || r.phase !== 'roundEnd') return;
   io.to(r.code).emit('scores', { board: b, title: 'Итоги раунда ' + r.ri, audio: m.url || null, ms: ROUNDEND * 1000 });
   later(r, ROUNDEND * 1000, () => intro(r));
@@ -135,7 +141,8 @@ async function nextQ(r) {
   if (q.s || q.w) {
     r.phase = 'loading'; clear(r);
     if (q.s && !q.f) {
-      const p = await resolvePreview(q.s, q.rx ? 'remix' : '');
+      const must = q.mu || (q.rx ? 'remix' : '');
+      const p = await resolvePreview(q.s, must);
       if (!rooms[r.code]) return;
       if (!p.url) { console.log('Нет превью, вопрос пропущен:', q.s); return nextQ(r); }
       r.cur.audio = p;
@@ -152,7 +159,7 @@ async function nextQ(r) {
   io.to(r.code).emit('question', {
     round: r.ri + 1, num: r.qi + 1, total: rd.questions.length,
     text: q.t, options: q.o, time: QTIME, now: Date.now(), endsAt: r.qStart + QTIME * 1000,
-    audio: r.cur.audio ? r.cur.audio.url : (q.f ? '/music/' + q.f : null),
+    audio: r.cur.audio ? r.cur.audio.url : (q.f ? '/music/' + q.f : null), rate: q.rate || 1,
     image: r.cur.image || null, mode: q.m || 'plain', kind: q.s || q.f ? 'music' : 'text'
   });
   later(r, QTIME * 1000, () => reveal(r));
