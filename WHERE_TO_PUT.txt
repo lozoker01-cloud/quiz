@@ -1,0 +1,10 @@
+КУДА ЧТО КЛАСТЬ (сервер /opt/quiz)
+
+1) public/music/   — песни квиза (имя: Исполнитель - Название.mp3). Полный список см. в ответе / music_list.txt.
+   public/music/kaskade-jingle-bells.mp3 — песня праздника
+   public/music/credits.mp3 — песня титров (играет ~32 сек)
+   public/music/chorus.json — ПО ЖЕЛАНИЮ: точное время припева в секундах, например:
+     {"Metallica - Nothing Else Matters": 95, "Linkin Park - In the End": 38}
+   Если песни нет в chorus.json, игра сама стартует примерно с 35% трека.
+2) public/bg/      — ФОНОВЫЕ песни (любые имена .mp3/.m4a/.ogg). Играют сами по кругу в случайном порядке.
+   Громкость фона задаётся в начале secret.js (BG_VOL).

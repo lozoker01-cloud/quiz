@@ -7,6 +7,9 @@ const CODE = C.codeWord;
 const PARTY_PREVIEW_MS = 150000;
 const safe = s => String(s).replace(/[\\/:*?"<>|]/g, '').trim();
 
+/* ГРОМКОСТЬ ФОНОВОЙ МУЗЫКИ (0..1) для каждого экрана. Меняйте здесь. */
+const BG_VOL = { q: 0.15, story: 0.12, round: 0.15, code: 0.15, riddle: 0.15, riddleok: 0.15, gate: 0.15, break: 0.6, final: 0.3 };
+
 function prepQ(q) {
   const n = q.o.length, idx = shuffle([...Array(n).keys()]);
   const o = idx.map(i => q.o[i]);
@@ -34,6 +37,10 @@ module.exports = function (io, h) {
   const has = f => fs.existsSync(path.join(pubDir, f));
   const S = r => r.s;
   const players = r => Object.values(r.players);
+  function chorusMap() { try { return JSON.parse(fs.readFileSync(path.join(pubDir, 'music', 'chorus.json'), 'utf8')); } catch (e) { return {}; } }
+  function localBg() {
+    try { return fs.readdirSync(path.join(pubDir, 'bg')).filter(f => /\.(mp3|m4a|ogg|wav)$/i.test(f)).map(f => '/bg/' + encodeURIComponent(f)); } catch (e) { return []; }
+  }
   async function wikiImage(title) {
     try {
       const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 6500);
@@ -59,7 +66,9 @@ module.exports = function (io, h) {
   }
   const pattern = r => CODE.split('').map((ch, i) => (S(r).letters.includes(i) ? ch : '_'));
   function scr(r, p) {
-    const s = S(r); p.bg = p.bg !== false; s.screen = p;
+    const s = S(r); p.bg = p.bg !== false;
+    if (p.bgvol === undefined) p.bgvol = BG_VOL[p.kind] !== undefined ? BG_VOL[p.kind] : 0.15;
+    s.screen = p;
     io.to(r.code).emit('ny:screen', p); gmPush(r);
   }
 
@@ -86,12 +95,14 @@ module.exports = function (io, h) {
     for (let n = 1; n <= 5; n++) s.steps.push({ t: 'next', n }, ...levelSteps(n, s.reserve));
     s.steps.push({ t: 'gate', lvl: 6 });
     r.phase = 'secret';
-    (async () => {
+    s.bgTracks = shuffle(localBg());
+    io.to(r.code).emit('ny:begin');
+    if (s.bgTracks.length) io.to(r.code).emit('ny:bg', { tracks: s.bgTracks });
+    else (async () => {
       let t = await getArtistTracks();
       if (!t || !t.length) { t = []; for (const q of FALLBACK_BG) { const m = await resolvePreview(q); if (m.url) t.push(m.url); } }
       s.bgTracks = t; io.to(r.code).emit('ny:bg', { tracks: t });
     })();
-    io.to(r.code).emit('ny:begin');
     advance(r);
     return true;
   }
@@ -188,12 +199,15 @@ module.exports = function (io, h) {
 
   async function runQ(r, q, pq) {
     const s = S(r); s.phase = 'loading'; const tok = s.tok;
-    const cur = { q, pq, info: null, audio: null, video: null, image: null, full: false };
+    const cur = { q, pq, info: null, audio: null, video: null, image: null, full: false, from: 0 };
     if (q.s) {
       let url = null;
-      const fname = q.sa ? 'music/' + safe(q.sa + ' - ' + q.st) + '.mp3' : null;
-      if (fname && has(fname)) { url = '/' + fname.split('/').map(encodeURIComponent).join('/'); cur.full = true; cur.info = { artist: q.sa, track: q.st, cover: '' }; }
-      else {
+      const base = q.sa ? safe(q.sa + ' - ' + q.st) : null;
+      const fname = base ? 'music/' + base + '.mp3' : null;
+      if (fname && has(fname)) {
+        url = '/' + fname.split('/').map(encodeURIComponent).join('/'); cur.full = true; cur.info = { artist: q.sa, track: q.st, cover: '' };
+        const cm = chorusMap(); cur.from = cm[base] !== undefined ? +cm[base] : -1;
+      } else {
         const p = await resolvePreview(q.s, q.mu);
         if (tok !== s.tok || !rooms[r.code]) return;
         if (p.url) { url = p.url; cur.info = { artist: p.artist, track: p.track, cover: p.cover }; }
@@ -207,7 +221,7 @@ module.exports = function (io, h) {
       cur.audio = url;
     }
     if (q.tr) {
-      let text = q.t, media = false;
+      let media = false;
       if (q.m === 'video' || q.m === 'voice') {
         const mv = await resolveMovie(q.tr);
         if (tok !== s.tok || !rooms[r.code]) return;
@@ -215,9 +229,8 @@ module.exports = function (io, h) {
       } else {
         let img = await wikiImage(q.w || q.tr);
         if (tok !== s.tok || !rooms[r.code]) return;
-        let name = RU_NAME(q);
         if (!img) { const mv = await resolveMovie(q.tr); if (tok !== s.tok || !rooms[r.code]) return; img = mv.art || null; }
-        if (img) { cur.image = img; cur.info = { artist: '', track: name, cover: img }; media = true; }
+        if (img) { cur.image = img; cur.info = { artist: '', track: q.o[q.c], cover: img }; media = true; }
       }
       if (!media) {
         q = Object.assign({}, q, { t: 'Угадайте по описанию: ' + q.fb + '.', m: 'plain' });
@@ -230,11 +243,10 @@ module.exports = function (io, h) {
     players(r).forEach(p => { p.answer = null; p.gain = 0; p.speed = 0; p.bonus = 0; });
     const L = s.lvl ? C.levels[s.lvl - 1] : null;
     scr(r, { kind: 'q', lvl: s.lvl, lvlTitle: L ? L.title : 'Пролог', text: cur.q.t, options: cur.q.o, time: s.qMs / 1000, now: Date.now(), endsAt: s.endsAt,
-      audio: cur.audio, video: cur.video, image: cur.image, mode: cur.q.m || 'plain', rate: 1, pq: !!pq, letters: pq ? pattern(r) : null,
+      audio: cur.audio, from: cur.from, video: cur.video, image: cur.image, mode: cur.q.m || 'plain', rate: 1, pq: !!pq, letters: pq ? pattern(r) : null,
       bg: !(cur.audio || cur.video), qkind: cur.audio ? 'music' : 'text', title: 'Вопрос', full: cur.full });
     sched(r, s.qMs, () => reveal(r));
   }
-  function RU_NAME(q) { return q.o[q.c]; }
   function reveal(r) {
     const s = S(r);
     if (s.phase !== 'q') return;
