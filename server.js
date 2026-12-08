@@ -55,23 +55,33 @@ async function resolvePreview(q) {
 app.get('/api/preview', async (req, res) => res.json(await resolvePreview(String(req.query.q || ''))));
 
 const rooms = {};
-const QTIME = 20, REVEAL = 6, INTRO = 4;
+const QTIME = 20, REVEAL = 7, INTRO = 4;
+const AVATARS = ['🦊','🐼','🐯','🦁','🐸','🐵','🐙','🦄','🐲','🐧','🦉','🐶','🐱','🐰','🐨','🦖','👽','🤖','👻','🎃','🧙','🧛','🥷','👸'];
+const COLORS = ['#ff4d6d','#ffb703','#06d6a0','#4cc9f0','#b388ff','#ff8fab','#80ed99','#f9844a','#90e0ef','#e9c46a'];
 const genCode = () => {
   let c;
   do { c = String(Math.floor(1000 + Math.random() * 9000)); } while (rooms[c]);
   return c;
 };
 const board = (r) => Object.values(r.players)
-  .map(p => ({ name: p.name, score: p.score, color: p.color, online: p.online }))
+  .map(p => ({ name: p.name, score: p.score, color: p.color, avatar: p.avatar, online: p.online, gain: p.gain || 0, streak: p.streak || 0 }))
   .sort((a, b) => b.score - a.score);
-const COLORS = ['#ff4d6d','#ffb703','#06d6a0','#4cc9f0','#b388ff','#ff8fab','#80ed99','#f9844a','#90e0ef','#e9c46a'];
 
 function clear(r) { clearTimeout(r.timer); r.timer = null; }
 function later(r, ms, fn) { clear(r); r.timer = setTimeout(fn, ms); }
 
+/* Очки: 1000 за мгновенный верный ответ, линейно до 500 к концу таймера.
+   Серия верных ответов подряд: +50 за каждый ответ начиная со 2-го, максимум +250. */
+function calcScore(elapsedMs, streak) {
+  const frac = Math.min(1, Math.max(0, elapsedMs / (QTIME * 1000)));
+  const speed = Math.round(1000 - 500 * frac);
+  const bonus = streak >= 2 ? Math.min(streak - 1, 5) * 50 : 0;
+  return { speed, bonus, total: speed + bonus };
+}
+
 function startGame(r) {
   r.ri = 0; r.qi = -1; r.phase = 'intro';
-  Object.values(r.players).forEach(p => p.score = 0);
+  Object.values(r.players).forEach(p => { p.score = 0; p.streak = 0; p.gain = 0; });
   intro(r);
 }
 function intro(r) {
@@ -85,10 +95,11 @@ async function nextQ(r) {
   r.qi++;
   if (r.qi >= rd.questions.length) {
     r.ri++; r.qi = -1;
+    Object.values(r.players).forEach(p => p.gain = 0);
     if (r.ri >= g.rounds.length) return finish(r);
     r.phase = 'roundEnd';
     io.to(r.code).emit('scores', { board: board(r), title: 'Итоги раунда ' + r.ri });
-    return later(r, 7000, () => intro(r));
+    return later(r, 8000, () => intro(r));
   }
   const q = rd.questions[r.qi];
   if (q.s && !q.f) {
@@ -98,7 +109,7 @@ async function nextQ(r) {
     if (!p.url) { console.log('Нет превью, вопрос пропущен:', q.s); return nextQ(r); }
   }
   r.phase = 'question'; r.qStart = Date.now();
-  Object.values(r.players).forEach(p => { p.answer = null; p.gain = 0; });
+  Object.values(r.players).forEach(p => { p.answer = null; p.gain = 0; p.speed = 0; p.bonus = 0; });
   io.to(r.code).emit('question', {
     round: r.ri + 1, num: r.qi + 1, total: rd.questions.length,
     text: q.t, options: q.o, search: q.s || null, file: q.f || null, time: QTIME, kind: q.s || q.f ? 'music' : 'text'
@@ -110,16 +121,25 @@ function reveal(r) {
   const q = GAMES[r.game].rounds[r.ri].questions[r.qi];
   r.phase = 'reveal';
   const counts = [0, 0, 0, 0];
-  Object.values(r.players).forEach(p => { if (p.answer != null) counts[p.answer]++; });
-  io.to(r.code).emit('reveal', { correct: q.c, counts, board: board(r), fact: q.i || '' });
   Object.values(r.players).forEach(p => {
-    if (p.sid) io.to(p.sid).emit('result', { correct: p.answer === q.c, answered: p.answer != null, gain: p.gain, score: p.score });
+    if (p.answer != null) counts[p.answer]++;
+    if (p.answer !== q.c) p.streak = 0;
+  });
+  const b = board(r);
+  io.to(r.code).emit('reveal', { correct: q.c, counts, board: b, fact: q.i || '' });
+  Object.values(r.players).forEach(p => {
+    if (!p.sid) return;
+    io.to(p.sid).emit('result', {
+      correct: p.answer === q.c, answered: p.answer != null, gain: p.gain, speed: p.speed, bonus: p.bonus,
+      streak: p.streak, score: p.score, rank: b.findIndex(x => x.name === p.name) + 1
+    });
   });
   later(r, REVEAL * 1000, () => nextQ(r));
 }
 function finish(r) {
   r.phase = 'final';
-  io.to(r.code).emit('final', { board: board(r) });
+  const b = board(r);
+  io.to(r.code).emit('final', { board: b });
 }
 
 io.on('connection', (s) => {
@@ -143,21 +163,23 @@ io.on('connection', (s) => {
     else if (r.phase === 'roundEnd') intro(r);
   });
 
-  s.on('player:join', ({ code, name }, cb) => {
+  s.on('player:join', ({ code, name, avatar }, cb) => {
     const r = rooms[code];
     if (!r) return cb({ error: 'Комната не найдена' });
     name = String(name || '').trim().slice(0, 14);
     if (!name) return cb({ error: 'Введите имя' });
-    let p = r.players[name.toLowerCase()];
+    const key = name.toLowerCase();
+    let p = r.players[key];
     if (!p) {
       if (r.phase !== 'lobby') return cb({ error: 'Игра уже идёт' });
       if (Object.keys(r.players).length >= 30) return cb({ error: 'Комната заполнена' });
-      p = r.players[name.toLowerCase()] = { name, score: 0, answer: null, gain: 0,
-        color: COLORS[Object.keys(r.players).length % COLORS.length] };
-    }
+      p = r.players[key] = { name, score: 0, answer: null, gain: 0, streak: 0,
+        color: COLORS[Object.keys(r.players).length % COLORS.length],
+        avatar: AVATARS.includes(avatar) ? avatar : AVATARS[0] };
+    } else if (r.phase === 'lobby' && AVATARS.includes(avatar)) p.avatar = avatar;
     p.sid = s.id; p.online = true;
-    s.join(code); s.data.code = code; s.data.pname = name.toLowerCase();
-    cb({ ok: true, name: p.name, color: p.color });
+    s.join(code); s.data.code = code; s.data.pname = key;
+    cb({ ok: true, name: p.name, color: p.color, avatar: p.avatar });
     io.to(r.host).emit('lobby', { board: board(r) });
     if (r.phase === 'question') {
       const q = GAMES[r.game].rounds[r.ri].questions[r.qi];
@@ -169,13 +191,16 @@ io.on('connection', (s) => {
     if (!r || r.phase !== 'question') return;
     const p = r.players[s.data.pname];
     if (!p || p.answer != null || ![0,1,2,3].includes(idx)) return;
+    const elapsed = Date.now() - r.qStart;
+    if (elapsed > QTIME * 1000 + 700) return;
     const q = GAMES[r.game].rounds[r.ri].questions[r.qi];
     p.answer = idx;
     if (idx === q.c) {
-      const left = Math.max(0, QTIME * 1000 - (Date.now() - r.qStart)) / (QTIME * 1000);
-      p.gain = Math.round(500 + 500 * left);
-      p.score += p.gain;
-    }
+      p.streak = (p.streak || 0) + 1;
+      const sc = calcScore(elapsed, p.streak);
+      p.speed = sc.speed; p.bonus = sc.bonus; p.gain = sc.total;
+      p.score += sc.total;
+    } else { p.streak = 0; }
     io.to(r.host).emit('answered', { count: Object.values(r.players).filter(x => x.answer != null).length,
       total: Object.keys(r.players).length });
     s.emit('locked');
