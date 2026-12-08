@@ -1,10 +1,19 @@
 const socket = io();
 const app = document.getElementById('app');
 const audio = document.getElementById('audio');
-let cdInt = null;
 const SHAPES = ['▲','◆','●','■'];
+let raf = null, fadeInt = null, moneyOn = false;
 const render = h => { app.innerHTML = '<div class="screen">' + h + '</div>'; };
 const av = p => `<span class="av" style="background:${p.color}">${p.avatar}</span>`;
+
+function stopAudio() { audio.pause(); clearInterval(fadeInt); audio.volume = 1; }
+function stopTimer() { cancelAnimationFrame(raf); raf = null; }
+function playUrl(url, from = 0) {
+  clearInterval(fadeInt); audio.volume = 1;
+  if (audio.getAttribute('src') !== url) audio.src = url;
+  const go = () => { try { audio.currentTime = from; } catch (e) {} audio.play().catch(() => {}); };
+  if (audio.readyState >= 1) go(); else audio.addEventListener('loadedmetadata', go, { once: true });
+}
 
 async function menu() {
   const games = await (await fetch('/api/games')).json();
@@ -47,34 +56,37 @@ socket.on('lobby', ({ board }) => {
 });
 
 socket.on('intro', d => {
-  stopAudio(); clearInterval(cdInt);
+  stopAudio(); stopTimer();
   render(`<div class="center intro"><div class="roundnum">Раунд ${d.round} из ${d.rounds}</div>
     <h1>${esc(d.title)}</h1><p class="sub">${esc(d.desc)}</p><span class="pill">${d.count} вопросов</span></div>`);
 });
 
-async function playMusic(q) {
-  let url = q.file ? '/music/' + q.file : null;
-  if (!url && q.search) url = (await (await fetch('/api/preview?q=' + encodeURIComponent(q.search))).json()).url;
-  if (url) { audio.src = url; audio.currentTime = 0; audio.play().catch(() => {}); }
-}
-function stopAudio() { audio.pause(); }
-
 socket.on('question', q => {
-  clearInterval(cdInt);
-  const music = q.kind === 'music';
+  stopTimer(); stopAudio();
+  const hasImg = !!q.image, music = q.kind === 'music';
   render(`<div class="qwrap">
     <div class="top"><span class="pill">Раунд ${q.round} · ${q.num}/${q.total}</span>
       <span class="cd" id="cd">${q.time}</span><span class="pill" id="ans">Ответили: 0</span></div>
     <div class="timebar"><div id="tb"></div></div>
-    <h1 class="qtext">${music ? '<span class="eq"><i></i><i></i><i></i><i></i><i></i></span>' : ''}${esc(q.text)}</h1>
+    <h1 class="qtext ${hasImg ? 'small' : ''}">${music ? '<span class="eq"><i></i><i></i><i></i><i></i><i></i></span>' : ''}${esc(q.text)}</h1>
+    ${hasImg ? `<div class="imgbox"><img id="qimg" referrerpolicy="no-referrer" src="${esc(q.image)}"></div>` : ''}
     <div class="opts">${q.options.map((o, i) => `<div class="opt c${i}" id="o${i}"><b>${SHAPES[i]}</b><span>${esc(o)}</span></div>`).join('')}</div>
     <div id="after"></div></div>`);
-  const tb = document.getElementById('tb');
-  tb.style.transition = `width ${q.time}s linear`;
-  requestAnimationFrame(() => requestAnimationFrame(() => tb.style.width = '0%'));
-  let left = q.time;
-  cdInt = setInterval(() => { left--; const c = document.getElementById('cd'); if (c) c.textContent = Math.max(left, 0); if (left <= 0) clearInterval(cdInt); }, 1000);
-  if (music) playMusic(q); else stopAudio();
+  const off = q.now - Date.now(), total = q.time * 1000;
+  const ox = 20 + Math.random() * 60, oy = 20 + Math.random() * 60;
+  const tb = document.getElementById('tb'), cd = document.getElementById('cd'), im = document.getElementById('qimg');
+  const tick = () => {
+    const left = Math.max(0, q.endsAt - (Date.now() + off));
+    const f = left / total;
+    tb.style.width = (f * 100) + '%'; cd.textContent = Math.ceil(left / 1000);
+    if (im) {
+      if (q.mode === 'blur') im.style.filter = `blur(${(f * 32).toFixed(1)}px)`;
+      if (q.mode === 'zoom') { im.style.transformOrigin = ox + '% ' + oy + '%'; im.style.transform = `scale(${(1 + f * 4.5).toFixed(2)})`; }
+    }
+    if (left > 0) raf = requestAnimationFrame(tick);
+  };
+  tick();
+  if (q.audio) playUrl(q.audio, 0);
 });
 
 socket.on('answered', ({ count, total }) => {
@@ -90,29 +102,50 @@ function boardHtml(board, showGain) {
 }
 
 socket.on('reveal', d => {
-  stopAudio(); clearInterval(cdInt);
+  stopTimer();
+  const cd = document.getElementById('cd'); if (cd) cd.textContent = '0';
+  const im = document.getElementById('qimg');
+  if (im) { im.style.transition = 'filter .6s, transform .6s'; im.style.filter = 'none'; im.style.transform = 'none'; }
   for (let i = 0; i < 4; i++) {
     const el = document.getElementById('o' + i); if (!el) continue;
     el.classList.add(i === d.correct ? 'right' : 'wrong');
     el.insertAdjacentHTML('beforeend', `<em>${d.counts[i]}</em>`);
   }
+  if (d.info && audio.getAttribute('src')) { clearInterval(fadeInt); audio.volume = 1; try { audio.currentTime = d.ch; } catch (e) {} audio.play().catch(() => {}); }
+  else audio.pause();
   const a = document.getElementById('after');
-  if (a) a.innerHTML = `${d.fact ? `<div class="fact">${esc(d.fact)}</div>` : ''}<div class="mini glass">${boardHtml(d.board, true)}</div>`;
+  if (a) a.innerHTML = `${d.info ? `<div class="trackcard"><img src="${esc(d.info.cover)}"><div>${esc(d.info.track)}<small>${esc(d.info.artist)}</small></div></div>` : ''}
+    ${d.fact ? `<div class="fact">${esc(d.fact)}</div>` : ''}<div class="mini glass">${boardHtml(d.board, true)}</div>`;
 });
 
 socket.on('scores', d => {
-  render(`<div class="center"><h1>${esc(d.title)}</h1><div class="mini big glass">${boardHtml(d.board, false)}</div></div>`);
+  stopTimer(); stopAudio();
+  render(`<div class="center"><h1>${esc(d.title)}</h1><div class="mini big glass">${boardHtml(d.board, false)}</div>
+    ${d.audio ? '<div class="eq"><i></i><i></i><i></i><i></i><i></i></div>' : ''}</div>`);
+  if (d.audio) {
+    playUrl(d.audio, 4);
+    const t0 = Date.now(), fadeStart = d.ms - 2500;
+    fadeInt = setInterval(() => {
+      const e = Date.now() - t0;
+      if (e > fadeStart) audio.volume = Math.max(0, 1 - (e - fadeStart) / 2500);
+      if (e >= d.ms) { clearInterval(fadeInt); audio.pause(); audio.volume = 1; }
+    }, 100);
+  }
 });
 
 socket.on('final', ({ board }) => {
-  stopAudio(); confetti();
+  stopAudio(); stopTimer(); confetti();
   const medals = ['🥇', '🥈', '🥉'];
   const order = [1, 0, 2].filter(i => board[i]);
   render(`<div class="center"><h1 class="logo">Финал</h1>
+    <div class="hint">👆 Нажмите на экран — полетят деньги!</div>
     <div class="podium">${order.map(i => `<div class="pod p${i}">
       <div class="medal">${medals[i]}</div>${av(board[i])}<b>${esc(board[i].name)}</b><span>${board[i].score}</span></div>`).join('')}</div>
     <div class="mini big glass">${boardHtml(board, false)}</div>
     <button class="btn" onclick="location.reload()">Сыграть ещё</button></div>`);
+  document.body.classList.add('tap');
+  if (!moneyOn) { moneyOn = true; enableMoney(); }
+  for (let i = 0; i < 6; i++) setTimeout(() => moneyBurst(innerWidth * (.15 + Math.random() * .7), innerHeight * .5), i * 300);
 });
 
 socket.on('closed', () => location.reload());
