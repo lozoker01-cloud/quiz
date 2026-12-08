@@ -2,7 +2,13 @@ const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const QRCode = require('qrcode');
-const GAMES = require('./questions');
+const GAMES = Object.assign({}, require('./questions'), require('./questions_extra'));
+
+for (const g of Object.values(GAMES)) for (const rd of g.rounds) for (const q of rd.questions) {
+  const right = q.o[q.c];
+  for (let i = q.o.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [q.o[i], q.o[j]] = [q.o[j], q.o[i]]; }
+  q.c = q.o.indexOf(right);
+}
 
 const app = express();
 const server = http.createServer(app);
@@ -22,19 +28,31 @@ app.get('/api/qr', async (req, res) => {
 });
 
 const cache = new Map();
-app.get('/api/preview', async (req, res) => {
-  const q = String(req.query.q || '');
-  if (!q) return res.json({});
-  if (cache.has(q)) return res.json(cache.get(q));
-  try {
-    const url = 'https://itunes.apple.com/search?media=music&entity=song&limit=1&term=' + encodeURIComponent(q);
-    const j = await (await fetch(url)).json();
-    const r = j.results && j.results[0];
-    const out = r ? { url: r.previewUrl, cover: (r.artworkUrl100 || '').replace('100x100', '400x400') } : {};
-    cache.set(q, out);
-    res.json(out);
-  } catch { res.json({}); }
-});
+const tokens = s => String(s).toLowerCase().replace(/[^\p{L}\p{N} ]/gu, ' ').split(/\s+/).filter(Boolean);
+async function resolvePreview(q) {
+  if (cache.has(q)) return cache.get(q);
+  const qt = tokens(q);
+  for (const country of ['RU', 'US']) {
+    try {
+      const url = 'https://itunes.apple.com/search?media=music&entity=song&limit=15&country=' + country + '&term=' + encodeURIComponent(q);
+      const ctl = new AbortController();
+      const t = setTimeout(() => ctl.abort(), 6000);
+      const j = await (await fetch(url, { signal: ctl.signal })).json();
+      clearTimeout(t);
+      const list = (j.results || []).filter(r => r.previewUrl).map(r => {
+        const rt = new Set(tokens(r.artistName + ' ' + r.trackName));
+        return { r, score: qt.filter(x => rt.has(x)).length };
+      }).sort((a, b) => b.score - a.score);
+      if (list.length && list[0].score >= Math.min(2, qt.length)) {
+        const out = { url: list[0].r.previewUrl };
+        cache.set(q, out);
+        return out;
+      }
+    } catch (e) {}
+  }
+  return {};
+}
+app.get('/api/preview', async (req, res) => res.json(await resolvePreview(String(req.query.q || ''))));
 
 const rooms = {};
 const QTIME = 20, REVEAL = 6, INTRO = 4;
@@ -62,7 +80,7 @@ function intro(r) {
   io.to(r.code).emit('intro', { round: r.ri + 1, rounds: g.rounds.length, title: rd.title, desc: rd.desc, count: rd.questions.length });
   later(r, INTRO * 1000, () => nextQ(r));
 }
-function nextQ(r) {
+async function nextQ(r) {
   const g = GAMES[r.game], rd = g.rounds[r.ri];
   r.qi++;
   if (r.qi >= rd.questions.length) {
@@ -73,6 +91,12 @@ function nextQ(r) {
     return later(r, 7000, () => intro(r));
   }
   const q = rd.questions[r.qi];
+  if (q.s && !q.f) {
+    r.phase = 'loading'; clear(r);
+    const p = await resolvePreview(q.s);
+    if (!rooms[r.code]) return;
+    if (!p.url) { console.log('Нет превью, вопрос пропущен:', q.s); return nextQ(r); }
+  }
   r.phase = 'question'; r.qStart = Date.now();
   Object.values(r.players).forEach(p => { p.answer = null; p.gain = 0; });
   io.to(r.code).emit('question', {
