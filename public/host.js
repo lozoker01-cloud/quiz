@@ -2,7 +2,7 @@ const socket = io();
 const app = document.getElementById('app');
 const audio = document.getElementById('audio');
 const SHAPES = ['▲','◆','●','■'];
-let raf = null, fadeInt = null, moneyOn = false, bgActive = false, mode = 'menu', bState = null, wState = null, tInt = null;
+let raf = null, fadeInt = null, moneyOn = false, bgActive = false, mode = 'menu', bState = null, wState = null, tInt = null, credTimer = null;
 let qEnds = 0, qTotal = 1, qOff = 0, qPaused = false, qPausedAt = 0, sentNear = false, partyFull = false, curBgVol = 0.15;
 const render = h => { app.innerHTML = '<div class="screen">' + h + '</div>'; };
 const av = p => `<span class="av" style="background:${p.color}">${p.avatar}</span>`;
@@ -21,11 +21,17 @@ const av = p => `<span class="av" style="background:${p.color}">${p.avatar}</spa
   .qwrap.rv .trackcard{font-size:18px;margin:0}
   .qwrap.rv .xbox{font-size:clamp(16px,2vw,26px);padding:12px 18px;margin:4px auto}
   .qwrap.rv .timebar,.qwrap.rv .top{transform:scale(.9)}
-  .credits{position:fixed;inset:0;overflow:hidden;z-index:20;display:flex;justify-content:center}
-  .creditsroll{position:absolute;top:0;width:min(900px,92vw);text-align:center;animation:rollup linear forwards;font-family:Georgia,serif}
-  .creditsroll .ca{color:#e8c872;font-size:clamp(16px,2vw,26px);letter-spacing:.15em;text-transform:uppercase;margin-top:34px}
-  .creditsroll .cb{font-size:clamp(26px,4vw,52px);font-weight:700}
-  @keyframes rollup{from{transform:translateY(100vh)}to{transform:translateY(-100%)}}
+  .cstage{position:fixed;inset:0;perspective:800px;perspective-origin:50% 50%;overflow:hidden;display:flex;align-items:center;justify-content:center;z-index:20;background:radial-gradient(ellipse at 50% 50%,rgba(22,41,77,.35),rgba(0,0,0,.65))}
+  .ctitle{position:absolute;text-align:center;width:min(1100px,92vw);font-family:Georgia,'Times New Roman',serif;opacity:0;text-shadow:0 0 30px rgba(232,200,114,.45);animation:cfly var(--per,9000ms) cubic-bezier(.22,.7,.25,1) forwards}
+  .ctitle .ca{color:#e8c872;font-size:clamp(18px,2.6vw,36px);letter-spacing:.2em;text-transform:uppercase;margin-bottom:14px}
+  .ctitle .cb{color:#fff6dc;font-size:clamp(34px,6vw,86px);font-weight:700;line-height:1.15}
+  .ctitle.solo .cb{color:#e8c872;font-size:clamp(34px,6.4vw,90px)}
+  @keyframes cfly{
+    0%{transform:translateZ(-2600px) scale(.15);opacity:0;filter:blur(10px)}
+    14%{transform:translateZ(0) scale(1);opacity:1;filter:blur(0)}
+    86%{transform:translateZ(70px) scale(1.03);opacity:1;filter:blur(0)}
+    100%{transform:translateZ(1500px) scale(2.4);opacity:0;filter:blur(6px)}
+  }
   .storyhint{opacity:.7;font-size:clamp(14px,1.6vw,20px);margin-top:10px}
   `;
   document.head.appendChild(st);
@@ -251,8 +257,9 @@ socket.on('scores', d => {
   }
 });
 
-function finalScreen(board, title) {
-  stopAudio(); stopTimer(); confetti();
+function finalScreen(board, title, keepAudio) {
+  if (!keepAudio) stopAudio();
+  stopTimer(); confetti();
   const medals = ['🥇', '🥈', '🥉'];
   const order = [1, 0, 2].filter(i => board[i]);
   render(`<div class="center"><h1 class="logo">${title || 'Финал'}</h1>
@@ -341,11 +348,26 @@ function nyTimer(endsAt, now, cdId) {
   const upd = () => { const el = document.getElementById(cdId); if (!el) return clearInterval(tInt); const s = Math.max(0, Math.ceil((endsAt - (Date.now() + off)) / 1000)); el.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
   upd(); tInt = setInterval(upd, 250);
 }
-const KIND_BG = { story: true, round: true, code: true, riddle: true, riddleok: true, break: true, gate: true, final: true };
+function runCredits(p) {
+  clearTimeout(credTimer);
+  render('<div class="cstage" id="cstage"></div>');
+  let i = 0;
+  const next = () => {
+    const st = document.getElementById('cstage'); if (!st) return;
+    const l = p.lines[i]; if (!l) return;
+    st.innerHTML = l.b
+      ? `<div class="ctitle" style="--per:${p.per}ms"><div class="ca">${esc(l.a)}</div><div class="cb">${esc(l.b)}</div></div>`
+      : `<div class="ctitle solo" style="--per:${p.per}ms"><div class="cb">${esc(l.a)}</div></div>`;
+    i++;
+    if (i < p.lines.length) credTimer = setTimeout(next, p.per);
+  };
+  next();
+}
+const KIND_BG = { story: true, round: true, code: true, riddle: true, riddleok: true, break: true, gate: true };
 socket.on('ny:screen', p => {
   mode = 'ny'; document.body.classList.add('ny');
-  stopTimer(); clearInterval(fadeInt);
-  if (p.kind !== 'party' && p.kind !== 'q' && p.kind !== 'credits') stopAudio();
+  stopTimer(); clearInterval(fadeInt); clearTimeout(credTimer);
+  if (p.kind !== 'party' && p.kind !== 'q' && p.kind !== 'credits' && p.kind !== 'final') stopAudio();
   const bgv = p.bgvol !== undefined ? p.bgvol : 0.15;
   if (p.kind === 'q') {
     showQuestion(p, { ny: true, pill: (p.lvlTitle || '') });
@@ -353,7 +375,7 @@ socket.on('ny:screen', p => {
     return;
   }
   stopVideo();
-  if (p.kind === 'party' || p.kind === 'credits') nyBgPause();
+  if (p.kind === 'party' || p.kind === 'credits' || p.kind === 'final') nyBgPause();
   else if (KIND_BG[p.kind]) nyBgPlay(bgv);
   const top = `<div class="nyhead">❄ ${esc(p.lvlTitle || p.title || '')} ❄</div>`;
   if (p.kind === 'story') {
@@ -381,12 +403,11 @@ socket.on('ny:screen', p => {
   } else if (p.kind === 'gate') {
     render(`<div class="nystage center"><div class="bigemoji">🚪</div><h1>Что дальше?</h1><p class="sub">Ведущий решает, открывать ли ещё одну дверь: ${esc(p.next)}</p><div class="mini big glass">${boardHtml(p.board, false)}</div></div>`);
   } else if (p.kind === 'credits') {
-    stopAudio(); partyFull = false;
-    render(`<div class="credits"><div class="creditsroll" style="animation-duration:${p.ms}ms">
-      ${p.lines.map(l => l.b ? `<div class="ca">${esc(l.a)}</div><div class="cb">${esc(l.b)}</div>` : `<div class="cb" style="margin-top:50px">${esc(l.a)}</div>`).join('')}</div></div>`);
-    if (p.audio) playUrl(p.audio, 0, 1, false, 1);
+    partyFull = false;
+    runCredits(p);
+    if (p.audio) playUrl(p.audio, 0, 1, true, 1);
   } else if (p.kind === 'final') {
-    finalScreen(p.board, '🎄 С Новым годом! 🎄'); nyBgPlay(bgv);
+    finalScreen(p.board, '🎄 С Новым годом! 🎄', !audio.paused);
   }
 });
 socket.on('ny:time', t => {
