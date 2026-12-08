@@ -1,7 +1,7 @@
 /* Правки данных игры (подключается из secret.js) */
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
-/* ---- Дверь 6: правда или бред (порядок и ответы случайные) ---- */
+/* ---- Дверь 6: правда или нет (порядок и ответы случайные) ---- */
 const FACTS = [
   [true, 'Экипаж Artemis II облетел Луну, но не садился на её поверхность.', 'Миссия Artemis II — пилотируемый облёт Луны. Высадки не было: это первый полёт людей к Луне после Apollo 17 в 1972 году.'],
   [false, 'Астронавты Artemis II высадились на Луну и провели на её поверхности сутки.', 'Нет — это был только облёт Луны, без посадки.'],
@@ -16,27 +16,74 @@ const FACTS = [
 ];
 function yn(t, truth, expl) {
   const o = ['ДА, это правда', 'НЕТ, это неправда'];
-  const ok = (truth ? 'Верно. ' : 'Не так. ');
-  return { t: 'Правда или нет? ' + t, o: truth ? o : [o[1], o[0]], c: 0, i: expl, tm: 15, x: [ (truth ? '✅ Верно. ' : '✅ Верно. ') + (truth ? 'Это правда. ' : 'Это неправда. ') + expl, '❌ Не так. ' + (truth ? 'На самом деле это правда. ' : 'На самом деле это неправда. ') + expl ] };
+  return { t: 'Правда или нет? ' + t, o: truth ? o : [o[1], o[0]], c: 0, i: expl, tm: 15,
+    x: ['✅ Верно. ' + (truth ? 'Это правда. ' : 'Это неправда. ') + expl, '❌ Не так. ' + (truth ? 'На самом деле это правда. ' : 'На самом деле это неправда. ') + expl] };
 }
 
-/* ---- Нейро-раунд для двери 2 ---- */
-const POOL = ['Smoke on the Water', 'Hotel California', 'Wonderwall', 'Africa', 'Sweet Child O\' Mine', 'Take Me Home, Country Roads'];
-const NEURO = [
-  ['Survivor Eye of the Tiger', 'Survivor', 'Eye of the Tiger', 'Рассвет, каменные ступени, боксёрские перчатки и взгляд хищника в тумане', '🥊🐅🌅'],
-  ['Journey Dont Stop Believin', 'Journey', "Don't Stop Believin'", 'Ночной поезд, огни маленького города и девушка, которая верит, что всё получится', '🌃🚂✨'],
-  ['Gotye Somebody That I Used to Know', 'Gotye', 'Somebody That I Used to Know', 'Двое, разрисованные краской, постепенно растворяются на стене', '🎨🧍💔'],
-  ['Daft Punk Get Lucky', 'Daft Punk', 'Get Lucky', 'Два робота в блестящих шлемах танцуют под диско-шаром', '🤖🪩✨'],
-  ['Louis Armstrong What a Wonderful World', 'Louis Armstrong', 'What a Wonderful World', 'Зелёные деревья, красные розы, радуга над городом и улыбки прохожих', '🌳🌹🌈'],
+/* ---- Дверь 3: новые фильмы (которых не было в старом квизе) ---- */
+const FILMS = [
+  ['Побег из Шоушенка', 'The Shawshank Redemption', 'The Shawshank Redemption', 'банкир, осуждённый за убийство, десятилетиями готовит побег из тюрьмы Шоушенк'],
+  ['Криминальное чтиво', 'Pulp Fiction', 'Pulp Fiction', 'переплетённые истории гангстеров и боксёра в Лос-Анджелесе, знаменитый танец под твист'],
+  ['Терминатор 2: Судный день', 'Terminator 2 Judgment Day', 'Terminator 2: Judgment Day', 'киборг приходит из будущего защищать мальчика от жидкого металлического робота'],
+  ['Храброе сердце', 'Braveheart', 'Braveheart', 'шотландец поднимает восстание против английского короля, а в финале кричит «Свобода!»'],
+  ['Шоу Трумана', 'The Truman Show', 'The Truman Show', 'человек не знает, что вся его жизнь — это телешоу, которое смотрит весь мир'],
+  ['Крепкий орешек', 'Die Hard', 'Die Hard', 'полицейский в одной майке в небоскрёбе в канун Рождества против террористов'],
+  ['Охотники за привидениями', 'Ghostbusters', 'Ghostbusters', 'команда с ранцами-ловушками ловит призраков в Нью-Йорке'],
+  ['Рокки', 'Rocky', 'Rocky', 'боксёр-неудачник получает шанс сразиться с чемпионом мира'],
+  ['Маска', 'The Mask Jim Carrey', 'The Mask (film)', 'скромный клерк находит маску, превращающую его в зелёного весельчака'],
+  ['В поисках утраченного ковчега', 'Raiders of the Lost Ark', 'Raiders of the Lost Ark', 'археолог в шляпе и с кнутом ищет легендарный ковчег, опережая нацистов'],
+  ['Аладдин', 'Aladdin Disney', 'Aladdin (1992 Disney film)', 'уличный воришка, волшебная лампа, добрый джинн и принцесса Жасмин'],
+  ['Мадагаскар', 'Madagascar', 'Madagascar (2005 film)', 'звери из нью-йоркского зоопарка попадают на остров, лев, зебра, жираф и бегемотиха'],
+  ['Гадкий я', 'Despicable Me', 'Despicable Me', 'суперзлодей Гру усыновляет трёх девочек, а рядом желтые миньоны'],
+  ['Как приручить дракона', 'How to Train Your Dragon', 'How to Train Your Dragon (film)', 'викинг-подросток подружился с драконом по имени Беззубик'],
+  ['Ледниковый период', 'Ice Age', 'Ice Age (2002 film)', 'мамонт, ленивец и саблезубый тигр несут малыша-человека через ледяной мир'],
 ];
-function neuroRound() {
-  const titles = NEURO.map(n => n[2]);
+const MODES = ['blur', 'blur', 'blur', 'blur', 'blur', 'video', 'voice', 'video', 'voice', 'video', 'zoom', 'blur', 'voice', 'zoom', 'video'];
+function filmRounds() {
+  const names = FILMS.map(f => f[0]);
+  const mk = (i, txt) => {
+    const [ru, tr, w, fb] = FILMS[i];
+    return { tr, w, m: MODES[i], t: txt || 'Что это за фильм?', o: [ru].concat(shuffle(names.filter(x => x !== ru)).slice(0, 3)), c: 0, tm: 25, fb };
+  };
+  const snd = 'Что это за фильм? (только звук)';
+  return [
+    { title: 'По обложке', desc: 'Постер проясняется', reserve: [], questions: [0, 1, 2, 3, 4].map(i => mk(i)) },
+    { title: 'Кадры и звук', desc: 'Трейлеры: видео и только звук', reserve: [], questions: [mk(5), mk(6, snd), mk(7), mk(8, snd), mk(9)] },
+    { title: 'Мультфильмы', desc: 'Фрагменты, звук, обложки', reserve: [], questions: [mk(10, 'Что это за мультфильм?'), mk(11, 'Что это за мультфильм?'), mk(12, 'Что это за мультфильм? (только звук)'), mk(13, 'Что это за мультфильм?'), mk(14, 'Что это за мультфильм?')] },
+  ];
+}
+
+/* ---- Нейро-раунды для двери 2 ---- */
+const NEURO_EN = {
+  title: 'Нейро-угадайка', desc: 'Нейросеть описала песню — угадайте, какую',
+  pool: ['Smoke on the Water', 'Hotel California', 'Wonderwall', 'Africa', "Sweet Child O' Mine", 'Take Me Home, Country Roads'],
+  songs: [
+    ['Survivor Eye of the Tiger', 'Survivor', 'Eye of the Tiger', 'Рассвет, каменные ступени, боксёрские перчатки и взгляд хищника в тумане', '🥊🐅🌅'],
+    ['Journey Dont Stop Believin', 'Journey', "Don't Stop Believin'", 'Ночной поезд, огни маленького города и девушка, которая верит, что всё получится', '🌃🚂✨'],
+    ['Gotye Somebody That I Used to Know', 'Gotye', 'Somebody That I Used to Know', 'Двое, разрисованные краской, постепенно растворяются на стене', '🎨🧍💔'],
+    ['Daft Punk Get Lucky', 'Daft Punk', 'Get Lucky', 'Два робота в блестящих шлемах танцуют под диско-шаром', '🤖🪩✨'],
+    ['Louis Armstrong What a Wonderful World', 'Louis Armstrong', 'What a Wonderful World', 'Зелёные деревья, красные розы, радуга над городом и улыбки прохожих', '🌳🌹🌈'],
+  ]
+};
+const NEURO_RU = {
+  title: 'Нейро-угадайка: по-русски', desc: 'Нейросеть описала русскую песню — угадайте, какую',
+  pool: ['Белые розы', 'Районы-кварталы', 'Скажи, зачем', 'Мой рок-н-ролл', 'Лирика', 'Кукла колдуна'],
+  songs: [
+    ['Иванушки International Тополиный пух', 'Иванушки International', 'Тополиный пух', 'Тёплый июнь, летний двор, белые невесомые хлопья кружатся, как снег посреди лета', '🌳❄️☀️'],
+    ['Баста Сансара', 'Баста', 'Сансара', 'Человек на дороге, огромное колесо жизни и бесконечная череда рассветов и закатов', '🛣️♾️🌅'],
+    ['Ёлка Прованс', 'Ёлка', 'Прованс', 'Лавандовые поля, маленький французский городок, девушка с велосипедом и свежий ветер', '🌾🚲🇫🇷'],
+    ["Глюк'oZa Невесомость", "Глюк'oZa", 'Невесомость', 'Девушка парит среди облаков, и всё вокруг лёгкое, как пёрышко', '☁️🕊️✨'],
+    ['Макс Барских Туман', 'Макс Барских', 'Туман', 'Ночной город в густой дымке, фонари едва видны, одинокий силуэт на пустой улице', '🌫️🌃🚶'],
+  ]
+};
+function neuroRound(cfg) {
+  const titles = cfg.songs.map(n => n[2]);
   return {
-    title: 'Нейро-угадайка', desc: 'Нейросеть описала песню — угадайте, какую',
-    questions: NEURO.map(([s, a, t, desc, em]) => ({
+    title: cfg.title, desc: cfg.desc,
+    questions: cfg.songs.map(([s, a, t, desc, em]) => ({
       s, sa: a, st: t, neuro: { desc, em },
       t: em + ' Нейросеть описала песню так: «' + desc + '». Что это за песня?',
-      o: [t].concat(shuffle(titles.filter(x => x !== t).concat(POOL)).slice(0, 3)), c: 0, tm: 25
+      o: [t].concat(shuffle(titles.filter(x => x !== t).concat(cfg.pool)).slice(0, 3)), c: 0, tm: 25
     })), reserve: []
   };
 }
@@ -47,8 +94,9 @@ module.exports = function (C) {
   const L6 = C.levels[5];
   L6.title = 'Дверь шестая: Правда или нет? 2026';
   L6.rounds = [{ title: 'Правда или нет? 2026', desc: 'Факты уходящего года', reserve: [], questions: shuffle(FACTS).map(f => yn(f[1], f[0], f[2])) }];
+  C.levels[2].rounds = filmRounds();
   const L2 = C.levels[1];
-  if (!L2.rounds.some(r => r.title === 'Нейро-угадайка')) L2.rounds.push(neuroRound());
+  [NEURO_EN, NEURO_RU].forEach(cfg => { if (!L2.rounds.some(r => r.title === cfg.title)) L2.rounds.push(neuroRound(cfg)); });
   C.story.L6.text = 'Но что это? За пятой дверью оказалась ещё одна — Зал фактов. Здесь хранятся настоящие истории уходящего года вперемешку с небылицами. Кто отличит правду от выдумки, тому дверь и откроется.';
   return C;
 };
