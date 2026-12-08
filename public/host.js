@@ -9,9 +9,11 @@ const av = p => `<span class="av" style="background:${p.color}">${p.avatar}</spa
 (function injectCss() {
   const st = document.createElement('style');
   st.textContent = `
+  .imgbox{height:46vh!important;min-height:220px;width:min(1000px,94%)!important}
+  .imgbox img,.imgbox video{height:100%!important;width:auto!important;max-width:100%!important;object-fit:contain!important}
   .qwrap.rv{padding-top:8px;gap:6px}
   .qwrap.rv .qtext{font-size:clamp(18px,2.2vw,30px)!important;padding:2px 0!important;margin:0!important}
-  .qwrap.rv .imgbox{height:15vh!important}
+  .qwrap.rv .imgbox{height:28vh!important;min-height:150px}
   .qwrap.rv .opts{gap:6px!important}
   .qwrap.rv .opt{padding:8px 14px!important;font-size:clamp(14px,1.7vw,22px)!important;min-height:0!important}
   .qwrap.rv .mini{display:none!important}
@@ -36,7 +38,6 @@ function setRate(r) {
 function stopAudio() { audio.pause(); audio.loop = false; clearInterval(fadeInt); audio.volume = 1; setRate(1); bgActive = false; sentNear = false; }
 function stopTimer() { cancelAnimationFrame(raf); raf = null; clearInterval(tInt); }
 function stopVideo() { const v = document.getElementById('qvid'); if (v) { v.pause(); } }
-/* from < 0 — автоматически стартовать с припева (~35% трека) */
 function playUrl(url, from = 0, rate = 1, loop = false, vol = 1) {
   clearInterval(fadeInt); audio.volume = vol; audio.loop = loop; setRate(rate);
   if (audio.getAttribute('src') !== url) audio.src = url;
