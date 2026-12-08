@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const C = require('./secret_content');
+const C = require('./secret_patch')(require('./secret_content'));
 const norm = s => String(s).toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]/g, '');
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const CODE = C.codeWord;
@@ -40,6 +40,10 @@ module.exports = function (io, h) {
   function chorusMap() { try { return JSON.parse(fs.readFileSync(path.join(pubDir, 'music', 'chorus.json'), 'utf8')); } catch (e) { return {}; } }
   function localBg() {
     try { return fs.readdirSync(path.join(pubDir, 'bg')).filter(f => /\.(mp3|m4a|ogg|wav)$/i.test(f)).map(f => '/bg/' + encodeURIComponent(f)); } catch (e) { return []; }
+  }
+  function neuroImage(base) {
+    for (const ext of ['jpg', 'jpeg', 'png', 'webp']) if (has('neuro/' + base + '.' + ext)) return '/neuro/' + encodeURIComponent(base) + '.' + ext;
+    return null;
   }
   async function wikiImage(title) {
     try {
@@ -199,7 +203,7 @@ module.exports = function (io, h) {
 
   async function runQ(r, q, pq) {
     const s = S(r); s.phase = 'loading'; const tok = s.tok;
-    const cur = { q, pq, info: null, audio: null, video: null, image: null, full: false, from: 0 };
+    const cur = { q, pq, info: null, audio: null, video: null, image: null, full: false, from: 0, neuro: !!q.neuro };
     if (q.s) {
       let url = null;
       const base = q.sa ? safe(q.sa + ' - ' + q.st) : null;
@@ -219,6 +223,7 @@ module.exports = function (io, h) {
         return advance(r);
       }
       cur.audio = url;
+      if (q.neuro) cur.image = neuroImage(base);
     }
     if (q.tr) {
       let media = false;
@@ -243,8 +248,8 @@ module.exports = function (io, h) {
     players(r).forEach(p => { p.answer = null; p.gain = 0; p.speed = 0; p.bonus = 0; });
     const L = s.lvl ? C.levels[s.lvl - 1] : null;
     scr(r, { kind: 'q', lvl: s.lvl, lvlTitle: L ? L.title : 'Пролог', text: cur.q.t, options: cur.q.o, time: s.qMs / 1000, now: Date.now(), endsAt: s.endsAt,
-      audio: cur.audio, from: cur.from, video: cur.video, image: cur.image, mode: cur.q.m || 'plain', rate: 1, pq: !!pq, letters: pq ? pattern(r) : null,
-      bg: !(cur.audio || cur.video), qkind: cur.audio ? 'music' : 'text', title: 'Вопрос', full: cur.full });
+      audio: cur.neuro ? null : cur.audio, from: cur.from, video: cur.video, image: cur.image, mode: cur.q.m || 'plain', rate: 1, pq: !!pq, letters: pq ? pattern(r) : null,
+      bg: !((cur.audio && !cur.neuro) || cur.video), qkind: (cur.audio && !cur.neuro) ? 'music' : 'text', title: 'Вопрос', full: cur.full });
     sched(r, s.qMs, () => reveal(r));
   }
   function reveal(r) {
@@ -252,7 +257,7 @@ module.exports = function (io, h) {
     if (s.phase !== 'q') return;
     clearT(r);
     s.phase = 'reveal';
-    const { q, pq, info, audio, full } = s.cur;
+    const { q, pq, info, audio, full, neuro, from } = s.cur;
     const counts = [0, 0, 0, 0]; let right = 0;
     players(r).forEach(p => { if (p.answer != null) counts[p.answer]++; if (p.answer === q.c) right++; else p.streak = 0; });
     let letter = null;
@@ -262,7 +267,8 @@ module.exports = function (io, h) {
     }
     const b = boardOf(r);
     const expl = q.x ? q.x[q.c] : (q.i || '');
-    io.to(r.code).emit('ny:reveal', { correct: q.c, counts, board: b, expl, info, ch: 0, letter, pattern: pq ? pattern(r) : null, pq: !!pq });
+    io.to(r.code).emit('ny:reveal', { correct: q.c, counts, board: b, expl, info, ch: 0, letter, pattern: pq ? pattern(r) : null, pq: !!pq,
+      audio: neuro ? audio : null, from: neuro ? from : 0, full: neuro ? full : false });
     players(r).forEach(p => p.sid && io.to(p.sid).emit('ny:result', {
       correct: p.answer === q.c, answered: p.answer != null, gain: p.gain, speed: p.speed, bonus: p.bonus, streak: p.streak, score: p.score,
       rank: b.findIndex(x => x.name === p.name) + 1, ex: q.x && p.answer != null ? q.x[p.answer] : null, exc: expl, letter }));

@@ -77,7 +77,6 @@ async function resolvePreview(q, must) {
 }
 app.get('/api/preview', async (req, res) => res.json(await resolvePreview(String(req.query.q || ''))));
 
-/* Все доступные превью исполнителя (фоновая музыка) */
 async function getArtistTracks() {
   if (cache.has('artist:pleka')) return cache.get('artist:pleka');
   const out = [], seen = new Set();
@@ -340,8 +339,9 @@ io.on('connection', (s) => {
       return;
     }
     let p = r.players[key];
+    const lateOk = r.kind === 'quiz' || r.kind === 'secret';
     if (!p) {
-      if (r.phase !== 'lobby') return cb({ error: 'Игра уже идёт' });
+      if (r.phase !== 'lobby' && !lateOk) return cb({ error: 'Игра уже идёт' });
       if (Object.keys(r.players).length >= (r.kind === 'bunker' ? 15 : 30)) return cb({ error: 'Комната заполнена' });
       p = r.players[key] = { name, score: 0, answer: null, gain: 0, streak: 0,
         color: COLORS[Object.keys(r.players).length % COLORS.length],
@@ -388,7 +388,7 @@ io.on('connection', (s) => {
     const p = r.players[s.data.pname];
     if (p) {
       p.online = false;
-      if (r.phase === 'lobby') delete r.players[s.data.pname];
+      if (r.phase === 'lobby' && r.kind !== 'secret') delete r.players[s.data.pname];
       io.to(r.host).emit('lobby', { board: board(r) });
     }
   });
