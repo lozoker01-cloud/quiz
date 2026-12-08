@@ -4,25 +4,29 @@ const C = require('./secret_content');
 const norm = s => String(s).toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]/g, '');
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const CODE = C.codeWord;
-const PARTY_MS = 150000;
+const PARTY_PREVIEW_MS = 150000;
+const safe = s => String(s).replace(/[\\/:*?"<>|]/g, '').trim();
 
 function prepQ(q) {
-  const idx = shuffle([0, 1, 2, 3]);
+  const n = q.o.length, idx = shuffle([...Array(n).keys()]);
   const o = idx.map(i => q.o[i]);
   const x = q.x ? idx.map(i => q.x[i]) : null;
   return Object.assign({}, q, { o, x, c: idx.indexOf(0) });
 }
-function levelSteps(n) {
+function levelSteps(n, reserve) {
   const L = C.levels[n - 1];
   const st = [{ t: 'story', id: 'L' + n }];
-  L.rounds.forEach(rd => {
+  L.rounds.forEach((rd, ri) => {
+    const rk = n + '-' + ri;
+    reserve[rk] = (rd.reserve || []).map(prepQ);
     st.push({ t: 'round', title: rd.title, desc: rd.desc, lvl: n });
-    rd.questions.forEach(q => st.push({ t: 'q', q: prepQ(q), lvl: n }));
+    rd.questions.forEach(q => st.push({ t: 'q', q: Object.assign(prepQ(q), { rk }), lvl: n }));
   });
   st.push({ t: 'riddle', lvl: n });
-  if (L.breakAfter) st.push({ t: 'break', ms: 300000, title: L.breakTitle || 'Антракт' });
+  if (L.breakAfter) st.push({ t: 'break', ms: 900000, title: L.breakTitle || 'Антракт' });
   return st;
 }
+const FALLBACK_BG = ['Ludovico Einaudi Nuvole Bianche', 'Yiruma River Flows in You', 'Hans Zimmer Time', 'Max Richter On the Nature of Daylight', 'Debussy Clair de Lune'];
 
 module.exports = function (io, h) {
   const { resolvePreview, resolveMovie, getArtistTracks, calcScore, boardOf, rooms } = h;
@@ -30,8 +34,16 @@ module.exports = function (io, h) {
   const has = f => fs.existsSync(path.join(pubDir, f));
   const S = r => r.s;
   const players = r => Object.values(r.players);
+  async function wikiImage(title) {
+    try {
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 6500);
+      const j = await (await fetch('https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(title), { signal: ctl.signal, headers: { 'User-Agent': 'PartyQuiz/1.0' } })).json();
+      clearTimeout(t);
+      const o = j.originalimage, th = j.thumbnail;
+      return (o && o.width <= 1500 ? o.source : th && th.source) || (o && o.source) || null;
+    } catch (e) { return null; }
+  }
 
-  /* ---- планировщик с паузой ---- */
   function clearT(r) { clearTimeout(S(r).tid); S(r).tid = null; S(r).tfn = null; }
   function sched(r, ms, fn) {
     clearT(r); const s = S(r);
@@ -39,26 +51,18 @@ module.exports = function (io, h) {
     if (s.paused) { s.rem = ms; return; }
     s.tid = setTimeout(() => { s.tid = null; s.tfn = null; fn(); }, ms);
   }
-  function timeEmit(r) {
-    const s = S(r);
-    io.to(r.code).emit('ny:time', { endsAt: s.endsAt || null, now: Date.now(), paused: s.paused });
-  }
+  function timeEmit(r) { const s = S(r); io.to(r.code).emit('ny:time', { endsAt: s.endsAt || null, now: Date.now(), paused: s.paused }); }
 
   function init(r) {
     r.s = { phase: 'lobby', steps: [], paused: false, tok: 0, letters: [], slots: shuffle([...Array(CODE.length).keys()]),
-      pq: [], cur: null, screen: null, lvl: 0, bgTracks: [], gate: null, solvedBy: null, riddle: null, endsAt: null, unlocked: false };
+      pq: [], cur: null, screen: null, lvl: 0, bgTracks: [], gate: null, solvedBy: null, riddle: null, endsAt: null, reserve: {}, party: null };
   }
   const pattern = r => CODE.split('').map((ch, i) => (S(r).letters.includes(i) ? ch : '_'));
-
   function scr(r, p) {
-    const s = S(r);
-    p.bg = p.bg !== false;
-    s.screen = p;
-    io.to(r.code).emit('ny:screen', p);
-    gmPush(r);
+    const s = S(r); p.bg = p.bg !== false; s.screen = p;
+    io.to(r.code).emit('ny:screen', p); gmPush(r);
   }
 
-  /* ---- GM ---- */
   function gmInfo(r) {
     const s = S(r), cur = s.cur;
     return {
@@ -67,29 +71,33 @@ module.exports = function (io, h) {
       answered: players(r).filter(p => p.answer != null).length, total: players(r).length,
       players: players(r).map(p => ({ name: p.name, avatar: p.avatar, score: p.score, online: p.online })),
       gate: s.gate, riddle: s.riddle ? { answer: s.riddle.answers[0], hints: s.riddle.hints } : null, word: CODE,
+      story: s.screen && s.screen.kind === 'story' ? { title: s.screen.title, text: s.screen.text } : null,
       title: s.screen && s.screen.title || ''
     };
   }
   function gmPush(r) { if (r.gm) io.to(r.gm).emit('gm:state', gmInfo(r)); }
 
-  /* ---- ход игры ---- */
   function begin(r) {
     const s = S(r);
     if (s.phase !== 'lobby' || !players(r).length) return false;
     players(r).forEach(p => { p.score = 0; p.streak = 0; p.gain = 0; p.answer = null; });
     s.pq = C.prologueMain.map(prepQ).concat(shuffle(C.prologueReserve).map(prepQ));
     s.steps = [{ t: 'story', id: 'prologue' }, { t: 'pq' }, { t: 'code' }, { t: 'story', id: 'codeok' }, { t: 'party' }];
-    for (let n = 1; n <= 5; n++) s.steps.push({ t: 'next', n }, ...levelSteps(n));
+    for (let n = 1; n <= 5; n++) s.steps.push({ t: 'next', n }, ...levelSteps(n, s.reserve));
     s.steps.push({ t: 'gate', lvl: 6 });
     r.phase = 'secret';
-    getArtistTracks().then(t => { s.bgTracks = t; io.to(r.code).emit('ny:bg', { tracks: t }); });
+    (async () => {
+      let t = await getArtistTracks();
+      if (!t || !t.length) { t = []; for (const q of FALLBACK_BG) { const m = await resolvePreview(q); if (m.url) t.push(m.url); } }
+      s.bgTracks = t; io.to(r.code).emit('ny:bg', { tracks: t });
+    })();
     io.to(r.code).emit('ny:begin');
     advance(r);
     return true;
   }
   function advance(r) {
     const s = S(r);
-    clearT(r); s.tok++; s.endsAt = null; s.cur = null;
+    clearT(r); s.tok++; s.endsAt = null; s.cur = null; s.waitEnd = false;
     const st = s.steps.shift();
     if (!st) return finalScreen(r);
     run(r, st);
@@ -103,9 +111,10 @@ module.exports = function (io, h) {
     if (st.t === 'q') return runQ(r, st.q, false);
     if (st.t === 'code') {
       s.phase = 'code';
-      s.endsAt = Date.now() + 90000;
+      const ms = s.letters.length >= CODE.length ? 45000 : 90000;
+      s.endsAt = Date.now() + ms;
       scr(r, { kind: 'code', pattern: pattern(r), len: CODE.length, endsAt: s.endsAt, now: Date.now(), title: 'Волшебное слово' });
-      return sched(r, 90000, () => { s.letters = [...Array(CODE.length).keys()]; io.to(r.code).emit('ny:codesolved', { by: null, word: CODE }); sched(r, 3500, () => advance(r)); });
+      return sched(r, ms, () => { s.letters = [...Array(CODE.length).keys()]; io.to(r.code).emit('ny:codesolved', { by: null, word: CODE }); sched(r, 3500, () => advance(r)); });
     }
     if (st.t === 'party') return party(r);
     if (st.t === 'riddle') return riddle(r, st.lvl);
@@ -119,29 +128,29 @@ module.exports = function (io, h) {
       scr(r, { kind: 'gate', lvl: st.lvl, title: 'Решение ведущего', next: C.levels[st.lvl - 1].title, board: boardOf(r) });
       return;
     }
+    if (st.t === 'credits') return credits(r);
+    if (st.t === 'final') return finalScreen(r);
     advance(r);
   }
   function story(r, id) {
     const s = S(r), c = C.story[id];
     s.phase = 'story';
-    const words = c.text.split(/\s+/).length, est = Math.round((words * 0.45 + 5) * 1000);
-    const audio = has('narration/' + id + '.mp3') ? '/narration/' + id + '.mp3' : null;
-    scr(r, { kind: 'story', id, title: c.title, text: c.text, audio, lvl: s.lvl });
-    sched(r, Math.round(est * 1.6), () => advance(r));
+    scr(r, { kind: 'story', id, title: c.title, text: c.text, lvl: s.lvl });
   }
   async function party(r) {
-    const s = S(r); s.phase = 'party'; s.unlocked = false; s.tok++; const tok = s.tok;
-    let url = has('music/kaskade-jingle-bells.mp3') ? '/music/kaskade-jingle-bells.mp3' : null;
-    if (!url) { const m = await resolvePreview('Kaskade Jingle Bells'); url = m.url || null; }
+    const s = S(r); s.phase = 'party'; s.tok++; const tok = s.tok;
+    let url = null, full = false;
+    if (has('music/kaskade-jingle-bells.mp3')) { url = '/music/kaskade-jingle-bells.mp3'; full = true; }
+    else { const m = await resolvePreview('Kaskade Jingle Bells'); url = m.url || null; }
     if (tok !== s.tok) return;
-    s.endsAt = Date.now() + PARTY_MS;
-    scr(r, { kind: 'party', audio: url, loop: true, endsAt: s.endsAt, now: Date.now(), unlockAt: s.endsAt - 30000, title: 'Праздник' });
-    sched(r, PARTY_MS - 30000, () => {
-      s.unlocked = true;
-      io.to(r.code).emit('ny:unlock');
-      sched(r, 30000, () => advance(r));
-    });
+    s.party = { full, unlocked: false };
+    const ms = full ? 480000 : PARTY_PREVIEW_MS;
+    s.endsAt = Date.now() + ms;
+    scr(r, { kind: 'party', audio: url, full, loop: !full, endsAt: s.endsAt, now: Date.now(), title: 'Праздник' });
+    if (full) sched(r, ms, () => advance(r));
+    else sched(r, ms - 30000, () => { unlock(r); sched(r, 30000, () => advance(r)); });
   }
+  function unlock(r) { const s = S(r); if (s.party && !s.party.unlocked) { s.party.unlocked = true; io.to(r.code).emit('ny:unlock'); } }
   function riddle(r, n) {
     const s = S(r), rd = C.levels[n - 1].riddle, L = C.levels[n - 1];
     s.phase = 'riddle'; s.riddle = { n, answers: rd.answers, hints: [], solved: false };
@@ -162,6 +171,16 @@ module.exports = function (io, h) {
     scr(r, { kind: 'riddleok', lvl: s.riddle.n, title: L.title, answer: s.riddle.answers[0], by, emoji: L.emoji });
     sched(r, 6000, () => advance(r));
   }
+  async function credits(r) {
+    const s = S(r); s.phase = 'credits'; s.tok++; const tok = s.tok;
+    let url = null;
+    if (has('music/credits.mp3')) url = '/music/credits.mp3';
+    else { const m = await resolvePreview('Mariah Carey All I Want for Christmas Is You'); url = m.url || null; }
+    if (tok !== s.tok) return;
+    const ms = 32000; s.endsAt = Date.now() + ms;
+    scr(r, { kind: 'credits', lines: C.credits, audio: url, endsAt: s.endsAt, now: Date.now(), ms, title: 'Титры' });
+    sched(r, ms, () => advance(r));
+  }
   function finalScreen(r) {
     const s = S(r); s.phase = 'final'; clearT(r);
     scr(r, { kind: 'final', board: boardOf(r), title: 'Финал' });
@@ -169,36 +188,59 @@ module.exports = function (io, h) {
 
   async function runQ(r, q, pq) {
     const s = S(r); s.phase = 'loading'; const tok = s.tok;
-    const cur = { q, pq, info: null, audio: null, video: null, image: null };
+    const cur = { q, pq, info: null, audio: null, video: null, image: null, full: false };
     if (q.s) {
-      const p = await resolvePreview(q.s, q.mu);
-      if (tok !== s.tok || !rooms[r.code]) return;
-      if (!p.url) { console.log('[secret] нет превью:', q.s); return advance(r); }
-      cur.audio = p.url; cur.info = { artist: p.artist, track: p.track, cover: p.cover };
+      let url = null;
+      const fname = q.sa ? 'music/' + safe(q.sa + ' - ' + q.st) + '.mp3' : null;
+      if (fname && has(fname)) { url = '/' + fname.split('/').map(encodeURIComponent).join('/'); cur.full = true; cur.info = { artist: q.sa, track: q.st, cover: '' }; }
+      else {
+        const p = await resolvePreview(q.s, q.mu);
+        if (tok !== s.tok || !rooms[r.code]) return;
+        if (p.url) { url = p.url; cur.info = { artist: p.artist, track: p.track, cover: p.cover }; }
+      }
+      if (!url) {
+        const rs = s.reserve[q.rk];
+        console.log('[secret] нет песни:', q.s, rs && rs.length ? '(берём запасную)' : '');
+        if (rs && rs.length) { const alt = rs.shift(); alt.rk = q.rk; return runQ(r, alt, pq); }
+        return advance(r);
+      }
+      cur.audio = url;
     }
     if (q.tr) {
-      const mv = await resolveMovie(q.tr);
-      if (tok !== s.tok || !rooms[r.code]) return;
-      const need = (q.m === 'video' || q.m === 'voice') ? mv.preview : mv.art;
-      if (!mv.name || !need) { console.log('[secret] нет фильма:', q.tr, q.m); return advance(r); }
-      if (q.m === 'video' || q.m === 'voice') cur.video = mv.preview; else cur.image = mv.art;
-      cur.info = { artist: '', track: mv.name, cover: mv.art };
+      let text = q.t, media = false;
+      if (q.m === 'video' || q.m === 'voice') {
+        const mv = await resolveMovie(q.tr);
+        if (tok !== s.tok || !rooms[r.code]) return;
+        if (mv.preview) { cur.video = mv.preview; cur.info = { artist: '', track: mv.name, cover: mv.art }; media = true; }
+      } else {
+        let img = await wikiImage(q.w || q.tr);
+        if (tok !== s.tok || !rooms[r.code]) return;
+        let name = RU_NAME(q);
+        if (!img) { const mv = await resolveMovie(q.tr); if (tok !== s.tok || !rooms[r.code]) return; img = mv.art || null; }
+        if (img) { cur.image = img; cur.info = { artist: '', track: name, cover: img }; media = true; }
+      }
+      if (!media) {
+        q = Object.assign({}, q, { t: 'Угадайте по описанию: ' + q.fb + '.', m: 'plain' });
+        cur.info = null;
+      }
+      cur.q = q;
     }
     s.cur = cur; s.phase = 'q';
     s.qStart = Date.now(); s.qMs = (q.tm || 20) * 1000; s.endsAt = s.qStart + s.qMs;
     players(r).forEach(p => { p.answer = null; p.gain = 0; p.speed = 0; p.bonus = 0; });
     const L = s.lvl ? C.levels[s.lvl - 1] : null;
-    scr(r, { kind: 'q', lvl: s.lvl, lvlTitle: L ? L.title : 'Пролог', text: q.t, options: q.o, time: s.qMs / 1000, now: Date.now(), endsAt: s.endsAt,
-      audio: cur.audio, video: cur.video, image: cur.image, mode: q.m || 'plain', rate: 1, pq: !!pq, letters: pattern(r),
-      bg: !(cur.audio || cur.video), qkind: cur.audio ? 'music' : 'text', title: 'Вопрос' });
+    scr(r, { kind: 'q', lvl: s.lvl, lvlTitle: L ? L.title : 'Пролог', text: cur.q.t, options: cur.q.o, time: s.qMs / 1000, now: Date.now(), endsAt: s.endsAt,
+      audio: cur.audio, video: cur.video, image: cur.image, mode: cur.q.m || 'plain', rate: 1, pq: !!pq, letters: pq ? pattern(r) : null,
+      bg: !(cur.audio || cur.video), qkind: cur.audio ? 'music' : 'text', title: 'Вопрос', full: cur.full });
     sched(r, s.qMs, () => reveal(r));
   }
+  function RU_NAME(q) { return q.o[q.c]; }
   function reveal(r) {
     const s = S(r);
     if (s.phase !== 'q') return;
     clearT(r);
     s.phase = 'reveal';
-    const { q, pq, info } = s.cur;
+    const { q, pq, info, audio, full } = s.cur;
     const counts = [0, 0, 0, 0]; let right = 0;
     players(r).forEach(p => { if (p.answer != null) counts[p.answer]++; if (p.answer === q.c) right++; else p.streak = 0; });
     let letter = null;
@@ -208,23 +250,24 @@ module.exports = function (io, h) {
     }
     const b = boardOf(r);
     const expl = q.x ? q.x[q.c] : (q.i || '');
-    io.to(r.code).emit('ny:reveal', { correct: q.c, counts, board: b, expl, info, ch: q.ch === undefined ? 12 : q.ch, letter, pattern: pattern(r), pq: !!pq });
+    io.to(r.code).emit('ny:reveal', { correct: q.c, counts, board: b, expl, info, ch: 0, letter, pattern: pq ? pattern(r) : null, pq: !!pq });
     players(r).forEach(p => p.sid && io.to(p.sid).emit('ny:result', {
       correct: p.answer === q.c, answered: p.answer != null, gain: p.gain, speed: p.speed, bonus: p.bonus, streak: p.streak, score: p.score,
       rank: b.findIndex(x => x.name === p.name) + 1, ex: q.x && p.answer != null ? q.x[p.answer] : null, exc: expl, letter }));
-    const secs = q.x ? 14 : (info ? 12 : 8);
-    s.endsAt = Date.now() + secs * 1000;
-    gmPush(r);
-    sched(r, secs * 1000, () => {
+    const after = () => {
       if (pq) {
         if (s.letters.length >= CODE.length) s.steps = s.steps.filter(x => x.t !== 'pq');
         else if (s.pq.length) s.steps.unshift({ t: 'pq' });
       }
       advance(r);
-    });
+    };
+    s.afterReveal = after;
+    s.revealAt = Date.now();
+    if (audio) { s.waitEnd = true; s.endsAt = null; sched(r, full ? 420000 : 45000, after); }
+    else { const secs = q.x ? 15 : 9; s.endsAt = Date.now() + secs * 1000; sched(r, secs * 1000, after); }
+    gmPush(r);
   }
 
-  /* ---- действия ---- */
   function pause(r, on) {
     const s = S(r);
     if (on === s.paused) return;
@@ -250,12 +293,12 @@ module.exports = function (io, h) {
     else if (s.tfn) { const fn = s.tfn; const left = Math.max(0, s.tdue - Date.now()) + ms; sched(r, left, fn); }
     timeEmit(r);
   }
-  function guess(r, p, s, text, cb) {
+  function guess(r, p, text, cb) {
     const ss = S(r), g = norm(text);
     if (!g) return cb && cb({ msg: 'Введите ответ' });
     const now = Date.now(); if (now - (p.lastGuess || 0) < 1200) return cb && cb({ msg: 'Не так быстро' });
     p.lastGuess = now;
-    if (['q', 'reveal', 'code'].includes(ss.phase) && (ss.phase === 'code' || (ss.cur && ss.cur.pq) || ss.lvl === 0)) {
+    if (['q', 'reveal', 'code'].includes(ss.phase) && (ss.phase === 'code' || (ss.cur && ss.cur.pq))) {
       if (g === norm(CODE)) {
         if (ss.solvedBy) return cb && cb({ msg: 'Слово уже найдено!' });
         ss.solvedBy = p.name; p.score += 500;
@@ -269,10 +312,7 @@ module.exports = function (io, h) {
       return cb && cb({ msg: 'Не то слово. Продолжайте отвечать на вопросы!' });
     }
     if (ss.phase === 'riddle' && !ss.riddle.solved) {
-      if (ss.riddle.answers.map(norm).includes(g)) {
-        p.score += 500; openDoor(r, p.name);
-        return cb && cb({ ok: true, msg: 'Дверь открыта! +500' });
-      }
+      if (ss.riddle.answers.map(norm).includes(g)) { p.score += 500; openDoor(r, p.name); return cb && cb({ ok: true, msg: 'Дверь открыта! +500' }); }
       return cb && cb({ msg: 'Нет, подумайте ещё' });
     }
     cb && cb({ msg: 'Сейчас ответ не нужен' });
@@ -283,8 +323,9 @@ module.exports = function (io, h) {
     const gm = () => { const r = R(); return r && r.kind === 'secret' && s.data.gm && r.s ? r : null; };
     s.on('ny:answer', idx => {
       const r = R(); if (!r || r.kind !== 'secret' || !r.s || r.s.phase !== 'q' || r.s.paused) return;
-      const p = r.players[s.data.pname]; if (!p || p.answer != null || ![0, 1, 2, 3].includes(idx)) return;
-      const ss = r.s, q = ss.cur.q, elapsed = Date.now() - ss.qStart;
+      const p = r.players[s.data.pname]; const ss = r.s;
+      if (!p || p.answer != null || !Number.isInteger(idx) || idx < 0 || idx >= ss.cur.q.o.length) return;
+      const q = ss.cur.q, elapsed = Date.now() - ss.qStart;
       if (elapsed > ss.qMs + 700) return;
       p.answer = idx;
       if (idx === q.c) {
@@ -299,12 +340,15 @@ module.exports = function (io, h) {
     s.on('ny:guess', (text, cb) => {
       const r = R(); if (!r || r.kind !== 'secret' || !r.s) return;
       const p = r.players[s.data.pname]; if (!p) return;
-      guess(r, p, s, text, cb);
+      guess(r, p, text, cb);
     });
-    s.on('ny:spoken', id => {
-      const r = R(); if (!r || r.kind !== 'secret' || !s.data.host) return;
-      const ss = r.s; if (ss && ss.phase === 'story' && ss.screen && ss.screen.id === id && !ss.paused) sched(r, 2500, () => advance(r));
+    s.on('ny:audioended', () => {
+      const r = R(); if (!r || r.kind !== 'secret' || !s.data.host || !r.s || r.s.paused) return;
+      const ss = r.s;
+      if (ss.phase === 'reveal' && ss.waitEnd && ss.afterReveal) { const wait = Math.max(2500, 7000 - (Date.now() - ss.revealAt)); sched(r, wait, ss.afterReveal); }
+      else if (ss.phase === 'party' && ss.party && ss.party.full) sched(r, 2500, () => advance(r));
     });
+    s.on('ny:near', () => { const r = R(); if (r && r.kind === 'secret' && s.data.host && r.s && r.s.phase === 'party') unlock(r); });
     s.on('gm:start', () => { const r = gm(); if (r) begin(r); });
     s.on('gm:pause', on => { const r = gm(); if (r) pause(r, !!on); });
     s.on('gm:time', sec => { const r = gm(); if (r) addTime(r, Math.max(-20, Math.min(120, +sec || 0))); });
@@ -312,8 +356,9 @@ module.exports = function (io, h) {
       const r = gm(); if (!r) return; const ss = r.s;
       if (ss.paused) return;
       if (ss.phase === 'q') reveal(r);
-      else if (['reveal', 'story', 'round', 'break', 'party', 'riddleok', 'code'].includes(ss.phase)) {
-        if (ss.phase === 'code') { ss.letters = [...Array(CODE.length).keys()]; }
+      else if (['reveal', 'story', 'round', 'break', 'party', 'riddleok', 'code', 'credits'].includes(ss.phase)) {
+        if (ss.phase === 'code') ss.letters = [...Array(CODE.length).keys()];
+        if (ss.phase === 'reveal' && ss.afterReveal) { clearT(r); return ss.afterReveal(); }
         advance(r);
       }
     });
@@ -331,7 +376,6 @@ module.exports = function (io, h) {
       if (pos === undefined) return;
       ss.letters.push(pos);
       io.to(r.code).emit('ny:letter', { pos, ch: CODE[pos], pattern: pattern(r) });
-      if (ss.screen && ss.screen.kind === 'code') { ss.screen.pattern = pattern(r); }
       gmPush(r);
     });
     s.on('gm:points', ({ name, delta }) => {
@@ -349,22 +393,29 @@ module.exports = function (io, h) {
         const wrong = cur.q.o.filter((_, i) => i !== cur.q.c);
         msg = 'Подсказка: это точно не «' + wrong[Math.floor(Math.random() * wrong.length)] + '»';
       } else if (mode === 'preset' && cur) msg = cur.q.h ? 'Подсказка: ' + cur.q.h : '';
-      if (!msg) return;
+      if (!msg) return s.emit('gm:toast', 'Нет текста подсказки');
       if (to === 'all') io.to(r.code).emit('ny:hint', { to: 'all', text: msg });
-      else { const p = r.players[String(to).toLowerCase()]; if (p && p.sid) io.to(p.sid).emit('ny:hint', { to: p.name, text: msg }); io.to(r.host).emit('ny:hint', { to: p ? p.name : '', text: '', private: true }); }
+      else {
+        const p = r.players[String(to).toLowerCase()];
+        if (!p || !p.sid) return s.emit('gm:toast', 'Игрок не найден');
+        io.to(p.sid).emit('ny:hint', { to: p.name, text: msg });
+        io.to(r.host).emit('ny:hint', { to: p.name, text: '', private: true });
+      }
       s.emit('gm:toast', 'Подсказка отправлена');
     });
     s.on('gm:gate', approve => {
       const r = gm(); if (!r || r.s.phase !== 'gate') return;
       const ss = r.s, lvl = ss.gate.lvl; ss.gate = null;
+      const fin = [{ t: 'story', id: 'finale' }, { t: 'credits' }, { t: 'final' }];
       if (approve) {
-        ss.steps = [{ t: 'next', n: lvl }, ...levelSteps(lvl), { t: 'gate', lvl: lvl + 1 }];
-        if (lvl >= 7) ss.steps.pop();
-        if (lvl === 7) ss.steps.push({ t: 'story', id: 'finale' }, { t: 'final' });
-      } else ss.steps = [{ t: 'story', id: 'finale' }, { t: 'final' }];
+        ss.steps = [{ t: 'next', n: lvl }, ...levelSteps(lvl, ss.reserve)];
+        ss.steps.push(lvl < 7 ? { t: 'gate', lvl: lvl + 1 } : null);
+        ss.steps = ss.steps.filter(Boolean);
+        if (lvl >= 7) ss.steps.push(...fin);
+      } else ss.steps = fin;
       advance(r);
     });
-    s.on('gm:end', () => { const r = gm(); if (r) { r.s.steps = [{ t: 'story', id: 'finale' }, { t: 'final' }]; advance(r); } });
+    s.on('gm:end', () => { const r = gm(); if (r) { r.s.steps = [{ t: 'story', id: 'finale' }, { t: 'credits' }, { t: 'final' }]; advance(r); } });
     s.on('gm:replay', () => { const r = gm(); if (r && r.s.screen) io.to(r.code).emit('ny:screen', r.s.screen); });
   }
   function sync(r, p, s) {
