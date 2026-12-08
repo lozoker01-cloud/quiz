@@ -5,6 +5,7 @@ const norm = s => String(s).toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const CODE = C.codeWord;
 const PARTY_PREVIEW_MS = 150000;
+const CREDIT_MS = 9000; /* сколько показывается один титр (вылет + пауза + уход), мс */
 const safe = s => String(s).replace(/[\\/:*?"<>|]/g, '').trim();
 
 /* ГРОМКОСТЬ ФОНОВОЙ МУЗЫКИ (0..1) для каждого экрана. Меняйте здесь. */
@@ -192,8 +193,9 @@ module.exports = function (io, h) {
     if (has('music/credits.mp3')) url = '/music/credits.mp3';
     else { const m = await resolvePreview('Mariah Carey All I Want for Christmas Is You'); url = m.url || null; }
     if (tok !== s.tok) return;
-    const ms = 32000; s.endsAt = Date.now() + ms;
-    scr(r, { kind: 'credits', lines: C.credits, audio: url, endsAt: s.endsAt, now: Date.now(), ms, title: 'Титры' });
+    const lines = C.credits.slice();
+    const ms = lines.length * CREDIT_MS + 1500; s.endsAt = Date.now() + ms;
+    scr(r, { kind: 'credits', lines, audio: url, loop: true, per: CREDIT_MS, endsAt: s.endsAt, now: Date.now(), ms, title: 'Титры' });
     sched(r, ms, () => advance(r));
   }
   function finalScreen(r) {
