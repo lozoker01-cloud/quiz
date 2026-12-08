@@ -3,6 +3,7 @@ const app = document.getElementById('app');
 const audio = document.getElementById('audio');
 const SHAPES = ['▲','◆','●','■'];
 let raf = null, fadeInt = null, moneyOn = false, bgActive = false, mode = 'menu', bState = null, wState = null, tInt = null;
+let qEnds = 0, qTotal = 1, qOff = 0, qPaused = false;
 const render = h => { app.innerHTML = '<div class="screen">' + h + '</div>'; };
 const av = p => `<span class="av" style="background:${p.color}">${p.avatar}</span>`;
 
@@ -36,7 +37,7 @@ function bindHostBar() {
 }
 
 async function menu() {
-  mode = 'menu';
+  mode = 'menu'; document.body.classList.remove('ny');
   const games = await (await fetch('/api/games')).json();
   render(`<div class="center"><h1 class="logo">PartyQuiz</h1>
     <p class="sub">Выберите игру. Этот экран — ведущий, телефоны — пульты.</p>
@@ -44,24 +45,33 @@ async function menu() {
       <button class="card g${i % 4}" data-id="${g.id}">
         <div class="emoji">${g.emoji}</div><h2>${esc(g.title)}</h2>
         <p>${esc(g.desc)}</p><small>${g.meta ? esc(g.meta) : g.rounds + ' раундов · ' + g.questions + ' вопросов'}</small>
-      </button>`).join('')}</div></div>`);
+      </button>`).join('')}</div>
+    <button class="secretlink" id="secretBtn">🔒</button></div>`);
   document.querySelectorAll('.card').forEach(b => b.onclick = () => create(b.dataset.id));
+  document.getElementById('secretBtn').onclick = () => {
+    const code = prompt('Код доступа к секретному уровню');
+    if (code) create('secret', code);
+  };
 }
 
-function create(game) {
+function create(game, secretCode) {
   audio.play().catch(() => {});
-  socket.emit('host:create', { game }, async ({ code }) => {
+  socket.emit('host:create', { game, code: secretCode }, async (res) => {
+    if (!res || res.error) { alert((res && res.error) || 'Ошибка'); return; }
+    const code = res.code;
     mode = 'lobby';
+    if (res.kind === 'secret') document.body.classList.add('ny');
     const url = location.origin + '/play?code=' + code;
     const { img } = await (await fetch('/api/qr?u=' + encodeURIComponent(url))).json();
     render(`<div class="lobby">
       <div class="join glass">
-        <h2>Подключайтесь с телефона</h2>
+        <h2>${res.kind === 'secret' ? '🎄 Подключайтесь с телефона' : 'Подключайтесь с телефона'}</h2>
         <img class="qr" src="${img}">
         <p>или откройте <b>${esc(location.host)}/play</b></p>
         <div class="code">${code}</div>
       </div>
       <div class="players"><h2>Игроки · <span id="cnt">0</span></h2><div id="plist" class="plist"></div>
+        ${res.kind === 'secret' ? '<p class="sub">Ведущий заходит с телефона под именем <b>Admin</b> и нажимает «Запустить сказку».</p>' : ''}
         <div class="err" id="lerr"></div>
         <button id="start" class="btn big" disabled>Начать игру</button>
         <button id="back" class="btn ghost">Назад</button></div></div>`);
@@ -85,41 +95,48 @@ socket.on('intro', d => {
     <h1>${esc(d.title)}</h1><p class="sub">${esc(d.desc)}</p><span class="pill">${d.count} вопросов</span></div>`);
 });
 
-socket.on('question', q => {
-  mode = 'quiz'; stopTimer(); stopAudio(); stopVideo();
-  const hasImg = !!q.image, hasVid = !!q.video, music = q.kind === 'music';
+/* ---------- Вопрос (общий для квиза и секретной игры) ---------- */
+function showQuestion(q, o) {
+  stopTimer(); stopAudio(); stopVideo();
+  const hasImg = !!q.image, hasVid = !!q.video, music = q.kind === 'music' || q.qkind === 'music';
   const media = hasImg ? `<div class="imgbox"><img id="qimg" referrerpolicy="no-referrer" src="${esc(q.image)}"></div>`
     : hasVid ? `<div class="imgbox ${q.mode === 'voice' ? 'voice' : ''}"><video id="qvid" playsinline loop src="${esc(q.video)}" ${q.mode === 'voice' ? 'style="display:none"' : ''}></video>
         ${q.mode === 'voice' ? '<div class="voicebox">🎙️<span class="eq big"><i></i><i></i><i></i><i></i><i></i></span></div>' : ''}</div>` : '';
+  const pill = o.pill || `${q.hard ? '🔥 ХАРД · ' : ''}Раунд ${q.round} · ${q.num}/${q.total}${q.rate > 1 ? ' · ×' + q.rate : ''}${q.mult > 1 ? ' · очки ×' + q.mult : ''}`;
+  const letters = q.letters ? `<div class="lettersrow">${q.letters.map(c => `<span class="lt ${c === '_' ? '' : 'on'}">${c === '_' ? '' : esc(c)}</span>`).join('')}</div>` : '';
   render(`<div class="qwrap ${q.hard ? 'hard' : ''}">
-    <div class="top"><span class="pill">${q.hard ? '🔥 ХАРД · ' : ''}Раунд ${q.round} · ${q.num}/${q.total}${q.rate > 1 ? ' · ×' + q.rate : ''}${q.mult > 1 ? ' · очки ×' + q.mult : ''}</span>
+    <div class="top"><span class="pill">${esc(pill)}</span>
       <span class="cd" id="cd">${Math.round(q.time)}</span><span class="pill" id="ans">Ответили: 0</span></div>
     <div class="timebar"><div id="tb"></div></div>
     <h1 class="qtext ${(hasImg || hasVid) ? 'small' : ''}">${music ? '<span class="eq"><i></i><i></i><i></i><i></i><i></i></span>' : ''}${esc(q.text)}</h1>
-    ${media}
-    <div class="opts">${q.options.map((o, i) => `<div class="opt c${i}" id="o${i}"><b>${SHAPES[i]}</b><span>${esc(o)}</span></div>`).join('')}</div>
-    <div id="after"></div></div>${hostBar('question')}`);
-  bindHostBar();
-  const off = q.now - Date.now(), total = q.time * 1000;
+    ${letters}${media}
+    <div class="opts">${q.options.map((x, i) => `<div class="opt c${i}" id="o${i}"><b>${SHAPES[i]}</b><span>${esc(x)}</span></div>`).join('')}</div>
+    <div id="after"></div></div>${o.bar ? hostBar('question') : ''}`);
+  if (o.bar) bindHostBar();
+  qEnds = q.endsAt; qTotal = q.time * 1000; qOff = q.now - Date.now(); qPaused = false;
   const ox = 20 + Math.random() * 60, oy = 20 + Math.random() * 60;
   const tb = document.getElementById('tb'), cd = document.getElementById('cd'), im = document.getElementById('qimg');
   const tick = () => {
-    const left = Math.max(0, q.endsAt - (Date.now() + off));
-    const f = left / total;
+    const left = qPaused ? Math.max(0, qEnds - (qPausedAt + qOff)) : Math.max(0, qEnds - (Date.now() + qOff));
+    const f = Math.min(1, left / qTotal);
     tb.style.width = (f * 100) + '%'; cd.textContent = Math.ceil(left / 1000);
     if (im) {
       if (q.mode === 'blur') im.style.filter = `blur(${(f * 32).toFixed(1)}px)`;
       if (q.mode === 'zoom') { im.style.transformOrigin = ox + '% ' + oy + '%'; im.style.transform = `scale(${(1 + f * 4.5).toFixed(2)})`; }
     }
-    if (left > 0) raf = requestAnimationFrame(tick);
+    if (left > 0 || qPaused) raf = requestAnimationFrame(tick);
   };
   tick();
   const v = document.getElementById('qvid'); if (v) { v.currentTime = 0; v.play().catch(() => {}); }
-  if (q.audio) playUrl(q.audio, 0, q.rate || 1, !!q.loop);
-  else if (q.bg) { bgActive = true; playUrl(q.bg, 0, 1, true, 0.22); }
-});
-
+  if (q.audio) { if (o.ny) nyBgPause(); playUrl(q.audio, 0, q.rate || 1, !!q.loop); }
+  else if (q.bg && !o.ny) { bgActive = true; playUrl(q.bg, 0, 1, true, 0.22); }
+}
+let qPausedAt = 0;
+socket.on('question', q => { mode = 'quiz'; showQuestion(q, { bar: true }); });
 socket.on('answered', ({ count, total }) => {
+  const e = document.getElementById('ans'); if (e) e.textContent = `Ответили: ${count}/${total}`;
+});
+socket.on('ny:answered', ({ count, total }) => {
   const e = document.getElementById('ans'); if (e) e.textContent = `Ответили: ${count}/${total}`;
 });
 
@@ -127,11 +144,11 @@ function boardHtml(board, showGain) {
   const max = Math.max(1, ...board.map(p => p.score));
   return board.slice(0, 8).map((p, i) => `<div class="row"><span class="pos">${i + 1}</span>${av(p)}
     <span class="nm">${esc(p.name)}${p.streak >= 2 && showGain ? ' <u>🔥' + p.streak + '</u>' : ''}</span>
-    <div class="bar"><div style="width:${p.score / max * 100}%;background:${p.color}"></div></div>
+    <div class="bar"><div style="width:${p.score / max * 100}%;background:${p.color || '#ffd23f'}"></div></div>
     <span class="pts">${p.score}</span>${showGain ? `<span class="gain">${p.gain ? '+' + p.gain : ''}</span>` : ''}</div>`).join('');
 }
 
-socket.on('reveal', d => {
+function showReveal(d, o) {
   stopTimer();
   const cd = document.getElementById('cd'); if (cd) cd.textContent = '0';
   const im = document.getElementById('qimg');
@@ -151,10 +168,13 @@ socket.on('reveal', d => {
   } else if (!bgActive && !vid) audio.pause();
   const a = document.getElementById('after');
   const expl = d.x ? d.x[d.correct] : d.fact;
+  const letters = d.pattern ? `<div class="lettersrow">${d.pattern.map((c, i) => `<span class="lt ${c === '_' ? '' : 'on'} ${d.letter && d.letter.pos === i ? 'new' : ''}">${c === '_' ? '' : esc(c)}</span>`).join('')}</div>${d.letter ? '<div class="fact">✨ Открыта новая буква!</div>' : (d.pq ? '<div class="fact">Верных ответов не было — буква осталась скрытой</div>' : '')}` : '';
   if (a) a.innerHTML = `${d.info ? `<div class="trackcard"><img src="${esc(d.info.cover)}"><div>${esc(d.info.track)}<small>${esc(d.info.artist)}</small></div></div>` : ''}
-    ${expl ? `<div class="xbox">📖 ${esc(expl.replace(/^✅ Верно\. /, ''))}</div>` : ''}<div class="mini glass">${boardHtml(d.board, true)}</div>`;
-  const hb = document.querySelector('.hostbar'); if (hb) { hb.outerHTML = hostBar('reveal'); bindHostBar(); }
-});
+    ${expl ? `<div class="xbox">📖 ${esc(expl.replace(/^✅ Верно\. /, ''))}</div>` : ''}${letters}<div class="mini glass">${boardHtml(d.board, !o.ny)}</div>`;
+  if (!o.ny) { const hb = document.querySelector('.hostbar'); if (hb) { hb.outerHTML = hostBar('reveal'); bindHostBar(); } }
+}
+socket.on('reveal', d => showReveal(d, {}));
+socket.on('ny:reveal', d => showReveal({ correct: d.correct, counts: d.counts, board: d.board, fact: d.expl, info: d.info, ch: d.ch, pattern: d.pq ? d.pattern : null, letter: d.letter, pq: d.pq }, { ny: true }));
 
 socket.on('hold', () => {
   clearInterval(fadeInt); audio.loop = false;
@@ -163,6 +183,7 @@ socket.on('hold', () => {
   const hb = document.querySelector('.hostbar'); if (hb) { hb.outerHTML = hostBar('hold'); bindHostBar(); }
 });
 socket.on('skipped', () => { stopAudio(); stopTimer(); stopVideo(); });
+socket.on('ny:skipped', () => { stopAudio(); stopTimer(); stopVideo(); });
 
 socket.on('scores', d => {
   stopTimer(); stopAudio();
@@ -180,11 +201,11 @@ socket.on('scores', d => {
   }
 });
 
-socket.on('final', ({ board }) => {
+function finalScreen(board, title) {
   stopAudio(); stopTimer(); confetti();
   const medals = ['🥇', '🥈', '🥉'];
   const order = [1, 0, 2].filter(i => board[i]);
-  render(`<div class="center"><h1 class="logo">Финал</h1>
+  render(`<div class="center"><h1 class="logo">${title || 'Финал'}</h1>
     <div class="hint">👆 Нажмите на экран — полетят деньги!</div>
     <div class="podium">${order.map(i => `<div class="pod p${i}">
       <div class="medal">${medals[i]}</div>${av(board[i])}<b>${esc(board[i].name)}</b><span>${board[i].score}</span></div>`).join('')}</div>
@@ -193,8 +214,10 @@ socket.on('final', ({ board }) => {
   document.body.classList.add('tap');
   if (!moneyOn) { moneyOn = true; enableMoney(); }
   for (let i = 0; i < 6; i++) setTimeout(() => moneyBurst(innerWidth * (.15 + Math.random() * .7), innerHeight * .5), i * 300);
-});
+}
+socket.on('final', ({ board }) => finalScreen(board));
 
+/* ---------- Бункер ---------- */
 const PH = { brief: 'Брифинг', reveal: 'Открываем карты', discuss: 'Обсуждение', vote: 'Голосование', result: 'Итог раунда', final: 'Финал' };
 function timerLoop(st) {
   clearInterval(tInt);
@@ -260,6 +283,103 @@ function whoRender() {
 }
 socket.on('w:state', st => { wState = st; whoRender(); });
 socket.on('w:final', st => { wState = st; whoRender(); });
+
+/* ---------- Секретная игра: новогодняя сказка ---------- */
+const bgA = new Audio(); bgA.volume = 0.16;
+let bgList = [], bgIdx = 0, bgWanted = false, narrAudio = new Audio(), speaking = false;
+function nyBgNext() { if (!bgList.length) return; bgA.src = bgList[bgIdx++ % bgList.length]; bgA.play().catch(() => {}); }
+bgA.addEventListener('ended', nyBgNext);
+function nyBgPlay() { bgWanted = true; if (!bgList.length) return; if (bgA.paused) { if (!bgA.src) nyBgNext(); else bgA.play().catch(() => {}); } }
+function nyBgPause() { bgWanted = false; bgA.pause(); }
+function nyDuck(on) { bgA.volume = on ? 0.05 : 0.16; }
+socket.on('ny:bg', ({ tracks }) => { bgList = tracks.slice().sort(() => Math.random() - .5); if (bgWanted) nyBgPlay(); });
+socket.on('ny:begin', () => { document.body.classList.add('ny'); });
+
+function pickVoice() {
+  const vs = speechSynthesis.getVoices().filter(v => /^ru/i.test(v.lang));
+  return vs.find(v => /pavel|yuri|dmitry|dmitri|maxim|aleksandr|alexander|nikolay|male|мужск/i.test(v.name)) || vs.find(v => !/irina|svetlana|milena|female|женск|google/i.test(v.name)) || vs[0] || null;
+}
+function narrate(p) {
+  speechSynthesis.cancel(); narrAudio.pause();
+  const done = () => { if (speaking) { speaking = false; nyDuck(false); socket.emit('ny:spoken', p.id); } };
+  speaking = true; nyDuck(true);
+  if (p.audio) { narrAudio.src = p.audio; narrAudio.onended = done; narrAudio.onerror = done; narrAudio.play().catch(done); return; }
+  if (!('speechSynthesis' in window)) return setTimeout(done, 8000);
+  const u = new SpeechSynthesisUtterance(p.text);
+  const v = pickVoice(); if (v) u.voice = v;
+  u.lang = 'ru-RU'; u.rate = 0.88; u.pitch = 0.75; u.volume = 1;
+  u.onend = done; u.onerror = done;
+  speechSynthesis.speak(u);
+}
+function nyTimer(endsAt, now, cdId) {
+  clearInterval(tInt);
+  const off = now - Date.now();
+  const upd = () => { const el = document.getElementById(cdId); if (!el) return clearInterval(tInt); const s = Math.max(0, Math.ceil((endsAt - (Date.now() + off)) / 1000)); el.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+  upd(); tInt = setInterval(upd, 250);
+}
+const KIND_BG = { story: true, round: true, code: true, riddle: true, riddleok: true, break: true, gate: true, final: true };
+socket.on('ny:screen', p => {
+  mode = 'ny'; document.body.classList.add('ny');
+  stopTimer(); clearInterval(fadeInt);
+  if (p.kind !== 'story') { speechSynthesis.cancel && speechSynthesis.cancel(); narrAudio.pause(); speaking = false; nyDuck(false); }
+  if (p.kind !== 'party' && p.kind !== 'q') { stopAudio(); }
+  if (p.kind === 'q') {
+    showQuestion(p, { ny: true, pill: (p.lvlTitle || '') });
+    if (p.bg) { stopAudio(); nyBgPlay(); } else nyBgPause();
+    return;
+  }
+  stopVideo();
+  if (p.kind === 'party') { nyBgPause(); } else if (KIND_BG[p.kind]) nyBgPlay();
+  const top = `<div class="nyhead">❄ ${esc(p.lvlTitle || p.title || '')} ❄</div>`;
+  if (p.kind === 'story') {
+    render(`<div class="nystage">${top}<div class="storybox"><h1>${esc(p.title)}</h1><p class="storytext">${esc(p.text)}</p><div class="eq"><i></i><i></i><i></i><i></i><i></i></div></div></div>`);
+    narrate(p);
+  } else if (p.kind === 'round') {
+    render(`<div class="nystage center"><div class="bigemoji">${p.emoji || '🎄'}</div><div class="roundnum">${esc(p.lvlTitle)}</div><h1>${esc(p.title)}</h1><p class="sub">${esc(p.desc)}</p></div>`);
+  } else if (p.kind === 'code') {
+    render(`<div class="nystage center"><h1>Волшебное слово</h1><p class="sub">Угадайте слово и введите его на телефоне!</p>
+      <div class="lettersrow big">${p.pattern.map(c => `<span class="lt ${c === '_' ? '' : 'on'}">${c === '_' ? '' : esc(c)}</span>`).join('')}</div>
+      <span class="cd" id="nycd">1:30</span></div>`);
+    nyTimer(p.endsAt, p.now, 'nycd');
+  } else if (p.kind === 'party') {
+    render(`<div class="nystage center"><div class="bigemoji">🎄🎶🎅</div><h1>С Новым годом, друзья!</h1><p class="sub" id="partymsg">Танцуем! Когда музыка начнёт затихать, откроются двери уровней</p>
+      <div class="eq big"><i></i><i></i><i></i><i></i><i></i></div></div>`);
+    if (p.audio) playUrl(p.audio, 0, 1, true, 1);
+  } else if (p.kind === 'riddle') {
+    render(`<div class="nystage center">${top}<h1>🔐 Загадка двери</h1><div class="riddlebox">${esc(p.text)}</div>
+      ${(p.hints || []).map(h => `<div class="fact">💡 ${esc(h)}</div>`).join('')}<p class="sub">Ответ вводите на телефоне — кто первый, получает 500 очков</p></div>`);
+  } else if (p.kind === 'riddleok') {
+    render(`<div class="nystage center"><div class="bigemoji">🔓</div><h1>Дверь открыта!</h1><p class="sub">Ответ: <b>${esc(p.answer)}</b>${p.by ? ' · разгадал(а) ' + esc(p.by) : ''}</p></div>`); confetti();
+  } else if (p.kind === 'break') {
+    render(`<div class="nystage center"><div class="bigemoji">☕🍪</div><h1>${esc(p.title)}</h1><p class="sub">Небольшая пауза. Продолжим через:</p><span class="cd" id="nycd">5:00</span></div>`);
+    nyTimer(p.endsAt, p.now, 'nycd');
+  } else if (p.kind === 'gate') {
+    render(`<div class="nystage center"><div class="bigemoji">🚪</div><h1>Что дальше?</h1><p class="sub">Ведущий решает, открывать ли ещё одну дверь: ${esc(p.next)}</p><div class="mini big glass">${boardHtml(p.board, false)}</div></div>`);
+  } else if (p.kind === 'final') {
+    finalScreen(p.board, '🎄 С Новым годом! 🎄'); nyBgPlay();
+  }
+});
+socket.on('ny:time', t => {
+  if (t.endsAt && document.getElementById('tb')) { qEnds = t.endsAt; qOff = t.now - Date.now(); }
+  if (t.paused && !qPaused) { qPaused = true; qPausedAt = Date.now() + 0; qPausedAt = Date.now(); audio.pause(); bgA.pause(); document.body.insertAdjacentHTML('beforeend', '<div id="pauseov" class="pauseov">⏸ Пауза</div>'); }
+  if (!t.paused && qPaused) { qPaused = false; const o = document.getElementById('pauseov'); if (o) o.remove(); if (audio.getAttribute('src') && mode === 'ny') audio.play().catch(() => {}); if (bgWanted) nyBgPlay(); const tb = document.getElementById('tb'); if (tb) { cancelAnimationFrame(raf); showTick(); } }
+});
+function showTick() {
+  const tb = document.getElementById('tb'), cd = document.getElementById('cd'); if (!tb) return;
+  const tick = () => { const left = Math.max(0, qEnds - (Date.now() + qOff)); tb.style.width = (Math.min(1, left / qTotal) * 100) + '%'; cd.textContent = Math.ceil(left / 1000); if (left > 0 && !qPaused) raf = requestAnimationFrame(tick); };
+  tick();
+}
+socket.on('ny:hint', h => {
+  if (h.private) { toast('💡 Ведущий отправил подсказку игроку ' + h.to); return; }
+  toast('💡 ' + h.text);
+});
+socket.on('ny:codesolved', d => { toast(d.by ? '🎉 ' + d.by + ' угадал(а) слово: ' + d.word : '✨ Слово: ' + d.word); });
+socket.on('ny:letter', d => toast('✨ Открыта буква: ' + d.ch));
+socket.on('ny:unlock', () => { const m = document.getElementById('partymsg'); if (m) m.textContent = '✨ Двери начинают открываться… ✨'; toast('🚪 Двери уровней открываются!'); });
+function toast(t) {
+  const el = document.createElement('div'); el.className = 'toast'; el.textContent = t; document.body.appendChild(el);
+  setTimeout(() => el.remove(), 9000);
+}
 
 socket.on('closed', () => location.reload());
 document.addEventListener('keydown', e => {
