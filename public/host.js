@@ -220,7 +220,10 @@ function showReveal(d, o) {
   if (!o.ny) { const hb = document.querySelector('.hostbar'); if (hb) { hb.outerHTML = hostBar('reveal'); bindHostBar(); } }
 }
 socket.on('reveal', d => showReveal(d, {}));
-socket.on('ny:reveal', d => showReveal({ correct: d.correct, counts: d.counts, board: d.board, fact: d.expl, info: d.info, ch: 0, pattern: d.pq ? d.pattern : null, letter: d.letter, pq: d.pq }, { ny: true }));
+socket.on('ny:reveal', d => {
+  showReveal({ correct: d.correct, counts: d.counts, board: d.board, fact: d.expl, info: d.info, ch: 0, pattern: d.pq ? d.pattern : null, letter: d.letter, pq: d.pq }, { ny: true });
+  if (d.audio) { nyBgPause(); stopAudio(); playUrl(d.audio, d.full ? (d.from >= 0 ? d.from : -1) : 0, 1, false, 1); }
+});
 
 socket.on('hold', () => {
   clearInterval(fadeInt); audio.loop = false;
@@ -329,7 +332,6 @@ function whoRender() {
 socket.on('w:state', st => { wState = st; whoRender(); });
 socket.on('w:final', st => { wState = st; whoRender(); });
 
-/* ---------- Секретная игра ---------- */
 socket.on('ny:bg', ({ tracks }) => { bgList = tracks.slice(); if (bgWanted) nyBgPlay(); });
 socket.on('ny:begin', () => { document.body.classList.add('ny'); });
 function nyTimer(endsAt, now, cdId) {
